@@ -263,6 +263,16 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   148 staircases; ralice dropin 4, 139, 164, 92; ralice carrier 23, 0, 1, 2; webadf rev D 0, 34, 0 outside the regulator, 5.
   They were accepted to earlier rules. Ask the owner before re-routing one.
 
+### Watching long runs (lenice, 2026-12-13)
+- Every long phase logs a progress line at least every few minutes, with the elapsed time: each negotiation
+  round, each N nets of a via optimiser, each last-mile try. On lenice, a via-optimiser smoke run wrote nothing
+  for over 30 minutes, so nobody could tell whether it was still working.
+- To prove a run is alive, check that its CPU time is still climbing and that its log is still being written. A
+  live process alone proves nothing.
+- Size the number of concurrent runs to the free cores, not to the total. The owner runs other projects on the
+  same machine. On lenice, 9 runs on 10 cores with a load average of 16-27 got about 55% of a core each.
+- In a headless pcbnew log, KiCad's line `assert "traits" failed in Get(): create wxApp` is harmless.
+
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
   route on their own, rip the other nets' copper in a box around one failed connection. Route the failed one
