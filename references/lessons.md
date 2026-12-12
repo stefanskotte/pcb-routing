@@ -1,0 +1,282 @@
+# PCB routing: lessons learned
+
+By topic, with the board and date each came from. The rules are in ../SKILL.md; add to this file after every board.
+
+### Placement and rules decide completion, not the router
+- **Placement, not layer count, is the usual limit.** lenice: four to six layers took completion from about 51% to
+  67%, but the unrouted connections stayed in the same areas (the CIA chips, U1500/USB, Zorro to CPU). Spreading the
+  dense area and moving one part did more. ralice: rip-up cycling ended only when pinout and placement were planned
+  together. When the leftovers cluster, fix the placement there before tuning the router.
+- **Pick design rules from the fab's real capability at the start.** lenice: moving from 0.6/0.3 mm vias and 0.15 mm
+  clearance to 0.45/0.2 mm vias and 0.1 mm clearance took completion from 75.6% to 88.6% in one run. A typical
+  six-layer process allows 0.09 mm track/space and a 0.15 mm minimum drill; set annular ring, hole-to-hole and edge
+  clearance to match the via, and check them in DRC. Keep the clearances that matter: clocks 0.3 mm, test pads 0.5 mm.
+- **Stage order changes the result.** Frozen copper from early stages blocks later ones. Give the critical group its
+  own first stage (ralice: CCK took a 57 mm detour when it shared a stage), and check its length gates after it. In
+  lenice the power stage went from 28 to 2 failures between two runs of the new router.
+
+- **Look at the whole board for empty space before tuning anything.** lenice (owner, 2026-12-11: "how come there are
+  so few parts towards H3 and H4 ... you could probably save some vias and routing issues if you spaced it out a bit
+  more"): the bottom 28 mm of the board was nearly empty while the CIA area was the worst congestion. No rule kept
+  parts out. The placement data simply had no group centre below y 120 and fenced the CIA groups into the top 75 mm.
+  Render the placed board (`kicad-cli pcb render`, and an SVG of the signal layers) and compare part density with
+  where connections fail; check that group centres and regions cover the whole usable board.
+
+- **Keep parts away from edge ports and screw holes** (owner, 2026-12-11: "I would appreciate components not being
+  around the ports and screw holes on the edges"). Default figures until the owner says otherwise: no courtyard or via
+  within 5 mm of a mounting hole's pad edge; nothing between an edge port and the board edge or between neighbouring
+  ports; 3 mm clear round a port's courtyard on the board side, with the port's own ESD or filter parts as listed
+  exceptions. Put this in the placer as a keepout and in a placement test, not only in a review.
+  Two traps (lenice review): a via ban that limits the via *centre* to the ring lets its copper in by one via
+  radius, so grow the ring by the via radius in one shared function that both the router and the checks use; and a
+  port in a corner belongs to both edges (a port within 10 mm of a second edge), or the strip between it and the
+  next port on that second edge is left unguarded.
+
+- **Through-hole networks cost routing space on every layer.** A SIP resistor network blocks all signal layers and
+  cuts both planes at every pin. lenice swapped 19 SIPs (about 140 pins) for 4-element isolated 0603 arrays, with the
+  common side taken by one via to the plane it pulls to. A bussed SMD network (Bourns 4800P SOIC) is larger than the
+  SIP and is the wrong swap.
+- **Single-sided SMD assembly** (JLC) means all SMD parts on top. Decide this before placement: groups that prefer
+  the back side, and decoupling under DIP sockets, need room on top.
+
+- **Rank placements by a negotiated smoke test of the area, not by first-pass counts.** lenice: first passes differed
+  by 1-6 of 648 connections between placements; four negotiation rounds separated them (93 against 82), and the full
+  run agreed (118 against 74).
+- **Put a fine-pitch IC between the two parts it talks to.** CIA-A's FPGA had both bus switches on one side, so 20
+  nets crossed the near switch and 10 wrapped round the FPGA; moving it between them cut failures by a third.
+- **A height keep-out bars only tall parts:** low parts can use the side that is empty under it (lenice's
+  accelerator area: front empty, back full).
+- **Measure part area per 10 mm cell** before blaming the router; on lenice 129 parts sat inside the later
+  port/hole keep-outs, mostly in the strip under the rear connectors, which is also where routing failed most.
+
+### Copper that must not move or vanish
+- **Pours give way.** A fan-out pour stub was cut off by tracks routed after it (lenice). Make it fixed copper, or
+  keep other nets out with keepouts.
+- **Plane islands.** A 0.59 mm² sliver of the GND plane held by one via survived island removal, because the via
+  touched it. A fan-out check that treats the zone as one item misses it; a test that counts plane pieces catches it.
+- **Dangling-copper removal can delete connected copper.** A hand-written endpoint test removed copper at
+  T-junctions; completion went backwards by 1-6 connections per round, unnoticed. Use KiCad's connectivity, and undo
+  any cleanup step after which the unconnected count rises (lenice `guarded()`).
+- **Fixed patterns stay fixed.** A vendor's layout (webadf: Raspberry Pi's core-regulator pattern) is checked by its
+  own script (`verify_reg.py`, 0 differences) and excluded from cleanup; its off-45 copper is a listed leftover, but
+  a 90-degree corner never is.
+- **Pad-level clearance overrides** (0.5 mm test pads) and pad shapes (roundrect corners) must reach whatever does the
+  routing; a router that squares off roundrect corners reports false violations.
+- **A rule area that forbids nothing** (lenice's accelerator keep-out) must not become a routing obstacle.
+
+### Tests that really test
+- **A test must fail on an empty board.** lenice's angle test passed on the unrouted repository board, because no
+  tracks means no faults. Assert that the thing measured exists.
+- **Pinned lists must be two-way:** fail on a new item and on a pinned item that is gone, so the list cannot go stale.
+- **Rebuild equals committed.** webadf rev D's build script rebuilds the board with 0 of 4081 items different;
+  ralice's board is byte-identical every run. A cleanup run a second time must change nothing.
+- **Class widths by script** (webadf `widths.py`): below-class only for named exceptions, above-class recorded.
+- **Unit-test the geometry** (trackgeom cases: jogs, hairpins, T-junctions) separately from the slow board tests.
+- **Test the rule the router enforces, not only trackgeom's list.** lenice review: two 45-degree turns the same way
+  with a 0.2 mm leg (a "compact 90") gave all zeros in trackgeom; only the router's own search prevented it, so
+  fan-out or cleanup could add one unseen. Check the minimum run between consecutive turns on the finished board.
+- **A determinism test must cover the whole pipeline.** lenice first tested only the clock stage twice; negotiation,
+  straightening and plane repair (most of the run) went untested. Use a small contested board that forces every
+  stage, plus a hash of a full run compared once against a second run.
+- **Clearance between two classes is the larger of the two, not the sum** (lenice added them: clock-to-clock 0.5 mm
+  instead of 0.3). Use the same rule in the router and in the conflict check.
+- **Byte-identical files need seeded UUIDs.** Two runs gave the same copper (same hash) but different .kicad_pcb
+  files, because pcbnew gives every new track a random UUID. Seed KiCad's UUID generator in the routing script, and
+  compare runs by a copper hash (`geom_report --hash`) as well as by file. Run the determinism check with different
+  Python hash seeds, and sort anything that comes from KiCad's connectivity before it reaches the search.
+  Never reuse the board builder's UUID seed for the router: lenice did, and new tracks drew UUIDs already on the
+  board (3 in 2000), which UUID-keyed undo and pad checks can then lose. Use a separate seed or derive each UUID from
+  the run input (lenice: a salted SHA-256 of the input file; pcbnew does not let Python set an item's UUID), refuse
+  to save a board with a duplicate UUID, and test it. The bug was real: a re-run over a routed board left 127
+  duplicated UUIDs.
+- **Straighten after every stage that re-routes**, including plane repair; otherwise the repaired nets keep their
+  staircases (lenice d23: 143, 127 after one more straightening pass).
+- **Completion is chaotic under small rule changes.** lenice: correcting the class clearance to max() (which gives
+  *more* room) took the result from 98 to 115 unconnected, because negotiation settled differently. Do not judge a
+  rule change by one run; and once a best board was made by older code, record which code made it, since a
+  "board equals a fresh run" test will fail on it.
+- **Untracked files can break a regeneration test** (lenice: .DS_Store, .history, KiCad's .xdp in hardware/). Know
+  which failures are those before calling a run red; do not delete the owner's files to make it pass.
+
+- **Test pad shapes, not bounding boxes.** A 17.8 mm round battery pad's bounding box held another part's via; the
+  fan-out took it as reaching the plane and left the pad off.
+- **Every check at the end of a long pipeline needs a repair path and must save the board before it exits.** lenice
+  plane repair handled islands and starved thermals but not a plane pad whose fan-out other vias had crowded out;
+  the run stopped after 4.5 h with no board. Now a failed run saves `failed.kicad_pcb`.
+
+### Speed
+- Freerouting rounds took 45-60 min on a 170 x 170 mm six-layer board; the scripted router does a stage in seconds to
+  minutes. Fast runs are worth more than a clever router: they allow many placement and cost experiments.
+- Python A* is too slow for a whole large board; lenice moved the inner search loop to C (`tools/route_core.c`).
+  Window every search; use numpy for the occupancy grids if the KiCad Python has it.
+- Smoke-test on one net group or region before a whole-board run.
+- lenice numbers: the C core does about 4 million expansions a second; a first pass over 1642 connections takes
+  10-15 min; KiCad's Python has no numpy, and pure Python would be about 100 times slower.
+
+- **Unbuffered logs.** A script that re-executes itself (route.py after writing net classes) drops interpreter flags
+  such as `-u`; its log sat in an 8 KB buffer for hours and healthy runs looked stuck. Set `PYTHONUNBUFFERED=1`.
+- **Stop long runs when their input changes;** a run on a superseded netlist is worth only its trend.
+- **Process groups get reused.** A pid file from a finished run can name a group the OS has since given to something
+  else (lenice: d25's group later belonged to macOS ReportCrash). Always check the group's command line points at
+  our workdir before signalling it.
+
+### The 45-degree-only router in practice (lenice, 2026-12-10)
+- Copper from a direction-aware 45-degree search is clean by construction: trackgeom found 0 off-45, acute, kinks,
+  hairpins and 90-degree bends on every board, and KiCad DRC found 0 clearance, edge and width errors. The drift
+  fallback (36-54 degrees) was never needed.
+- Things that still go wrong and need a test: the net's own vias (keep hole-to-hole from them and never add a via
+  where one exists) and straightening that moves a segment a T joint sits on (leaves dangling stubs).
+- Result (d21, reproducible from code in about 3.1 h): 94.0% (98 of 1642 left, on 61 nets) to the full standard
+  (0 jogs too), KiCad DRC 0 errors, against Freerouting's 88.6% with 21 kinks. The leftovers sit where Freerouting's
+  did (half in the CIA area; Zorro to CPU; round U1500): placement again.
+- Watch the via count: a 1.5 mm-equivalent via cost gave 3545 vias against Freerouting's 1703. Tune the via cost
+  before calling a board done.
+- A broad plane-island repair (rip up every net near an island) can undo routing: d21 went from 85 to 98 unrouted.
+  Keep the repair to the nets that actually touch the island.
+- A C core needs a C compiler on the machine (system `cc`, loaded from KiCad's Python via ctypes); say so in the
+  project's setup notes.
+
+### Working with the owner
+- Record each rule in the owner's words, with the date, in the board notes and here. The rules tighten over time
+  (2026-12-10 on lenice: no Freerouting; no 90-degree corners at all; ±20% drift from 45 only as a last resort).
+- When the owner points at another project for know-how, read it; that is where these rules came from (webadf,
+  ralice, insanemembrane).
+- KiCad 10 rewrites `.kicad_pro`, `.kicad_prl` and `.history/` on open: do not stage that churn with routing work;
+  commit only the rule values a task changed.
+- Report a partial board honestly: the best board's path outside the repo, what is left by area and net, and the
+  remaining faults with coordinates, so the owner can finish or rule.
+
+### Fresh placement with owner rules (lenice, 2026-12-12)
+- To force an arrangement, fence each big chip in a band into its own sub-region. One region per FPGA and per
+  bus switch keeps "FPGA between its switches" through legalising and annealing; a shared region lets the anneal
+  stack them. Leave room for the escape rings: centre-to-centre spacing needs ring + courtyard + ring, or the
+  middle chip falls out of its region.
+- Parts with no scored nets sit on their group centre. Bulk caps on rail-only nets go wherever the centre points.
+  Point such groups at space nobody else needs.
+- A tall part with weak nets that nothing anchors can land anywhere legal. One part landed far from its chip and
+  that group's wire grew 38%. Anchor big low-net parts after any keep-out change.
+- A pin header's anchor is pin 1, not its centre. To push a header to an edge, fence the anchor to a strip as deep
+  as the header's row pitch.
+- Smoke-test both the area the parts moved to and the area they left. On lenice the old CIA strip went from 105
+  failing to 0. The band they moved into failed 24 of 586, against 93 of 648 where the parts had been.
+- Single-sided SMD: run a strict top-only rule that falls back to the back, to see what doesn't fit. At about 86%
+  front courtyard use, the port corners and the corridor beside the CPU overflow first, and moving parts to the
+  front there stopped that corridor converging. Treat decoupling under DIP rows on the back as its own cheap batch.
+- The space between a DIP's pin rows on the back is prime room. On lenice, both PLCC flashes went there, under the
+  bus pins.
+- Run the determinism check several times on every variant, concurrently as the test does. One run in nine of
+  one lenice variant swapped five identical caps.
+- **Where placement nondeterminism came from (lenice):** part boxes were read from KiCad's courtyard polygons, and
+  KiCad approximates arcs slightly differently from one process to the next. One arc courtyard (a battery holder)
+  varied in about 2 of 150 runs. One cap then failed to find a spot, a retry widened a ring, and the whole board
+  changed. The fix:
+  - work out boxes from the courtyard shapes in whole nanometres, with arcs given a box that contains KiCad's;
+  - sort parts, nets and pins by reference and pin, so a shuffled netlist gives the same board;
+  - test both, and check the static set-up over a hundred or more runs; a rare glitch needs that many to show.
+- Every placement variant needs a fan-out gate: the router's fan-out on each variant's board, 0 failures. On
+  lenice a review fix round re-annealed one variant and broke fan-out without anyone noticing. The fix was a
+  small via margin round two-pad SMD parts with a plane pad, and no plane-pad passive on the front over a large
+  back-side part.
+- Pack one side tight and fan-out can fail before routing starts: on lenice, variant B put a resistor's GND pad
+  where no via fits. Make the placer check that each plane pin has room for a via, or run fan-out as part of the
+  placement tests.
+- A placement move that brings an IC and its decoupling caps over together can find no legal spot when that side
+  is already full (0 of 771 tries on lenice). Check the acceptance rate before you count on such a move.
+- After a determinism fix, the annealer visits parts in a different order and small parts move. One smoke test per
+  variant then swings by ±50%, so rank variants on several runs or full runs, never on one smoke test.
+- New parts added by a schematic script put their Value field on silkscreen. Check that before the renders reach
+  the owner, or the boards look cluttered with part numbers.
+
+### Schematic changes ahead of a re-layout (lenice, 2026-12-12)
+- KiCad treats a reference ending in a letter (RN100A) as unannotated and warns on every netlist export. Name
+  split parts RN100-1, RN100-2, or with a digit suffix.
+- Any build script that deletes and regenerates its output folder must never point at a folder holding the
+  owner's uncommitted files. Build into scratch and copy the changed files over. A board builder that rewrites the
+  project's design rules whenever its output path equals the project board will churn `.kicad_pro`. Pass it an
+  equivalent path that doesn't compare equal, or better, fix the comparison.
+- Before deleting a part that hangs off a bus, remove its bus entries and their labels too. Pruning leaves
+  label-on-entry stubs that still look like bus taps. A global label placed where the sheet already names the
+  net locally raises `same_local_global_label`, so use the label kind the sheet already uses.
+- Free-room search on a crowded sheet: measure labels by their displayed text (strip `~{...}`) and give each new
+  part its own box. If nothing fits, grow the paper size; existing coordinates stay where they are.
+- The placer's height table has to tell a socket from a soldered part of the same package. A PLCC socket is about
+  9 mm; a soldered PLCC is about 4 mm. A wrong height bars low parts from height-limited keep-outs.
+- Turning a SIP or THT network into SMD arrays: check whether each network is bussed or isolated, and which pin
+  is common, in the schematic. Then prove it with a netlist test that maps each old pin to its new part and pin
+  and compares every net's members before and after.
+- Jumper selects: put the common net on the middle pin of a 1xN header. An option that ties a driven signal
+  (a CPU line) to the selected net gets its own header and a series resistor. On a 2xN header with several
+  sources in one row, a jumper fitted along the row shorts them. Add a test that every adjacent pin pair has the
+  selected net on one side.
+- Amiga: Gary's `_ROMEN` is asserted on reads only (PRW=1). A ROM you can write in place needs its own address
+  decode for /WE.
+
+---
+
+### Bringing a finished board up to the standard (webadf rev E, 2026-12-12)
+
+Rev E was routed by hand to the older rules and passed every check it had. Measured against section 1 it had 41 compact
+90s and 4 staircases, one of them on SWCLK. All are gone, with 0 DRC errors; three things moved, by 0.03 to 0.4 mm.
+
+- **A 0.3 mm grid chamfer is a compact 90.** Its leg is 0.424 mm, under the 0.5 mm limit, and it is what hand routing on a
+  0.3 mm step leaves at every corner. Draw corners with a leg of at least 0.36 mm in x and y (0.51 mm long).
+- **Old checkers pass them.** trackgeom has no compact-90 count and takes a 90-degree bend as clean. rev E's `check45.py` let
+  a same-way chamfer through as a mitre. When this standard tightens, re-measure boards that already pass.
+- **Lengthen first, redraw second.** Growing the chamfer to 0.502 mm along both outer legs, each leg kept on its own line,
+  cleared 32 of 41. Use 0.502, not 0.500, so rounding cannot drop it under the limit. Run DRC after it: a longer chamfer cuts
+  the corner and can meet a pad there.
+- **What fixed the other nine:**
+  - end the diagonal inside the pin's own pad, so the second turn is a pad joint (QFN and USB-C pins);
+  - replace a zig-zag with one long diagonal (this also clears most staircases);
+  - start a vertical run 0.06 mm off the pad's centre line, still in the pad, when that lets it pass a via straight;
+  - move the neighbour a little: a resistor 0.1 mm, a via 0.03 mm, another net's exit from its pad 0.4 mm.
+- **A moved via must clear every layer.** One moved for room on F.Cu landed 0.075 mm from a B.Cu track.
+- **Make it a build step.** Put the fixes in the build as a last step that matches the old runs by coordinates and stops,
+  without saving, if one is not there. A second run must change nothing.
+- **Build scripts must not hold absolute paths.** A rebuild in a scratch copy wrote over the board in the real worktree, since
+  a helper's default path and a `sys.path` line named it. Derive paths from the script's own folder, and compare the hash of
+  the real board before and after a scratch rebuild.
+- **Gitignored build scripts cannot back a rebuild test.** rev E's are in `.bench/`, so "rebuild equals committed" was run by
+  hand (1498 of 1498 tracks, vias and parts the same), not by CI.
+- **Connector spacing on a board placed before the rule.** 34 parts sat within 3 mm of five connectors. The owner accepted
+  them as they are. They are pinned with their gaps in a JSON file; the check fails on a new part, on one that comes closer and
+  on a pinned one that is gone. Use the 3 mm rule at placement; do not re-place a finished board for it without asking.
+- **Count terminals the same way everywhere.** Two correct-looking checkers differed by one compact 90 and one jog, because one
+  took a joint inside a via's ring, off its centre, as a free node. A joint in a via's copper is a via joint.
+
+### Making the tools work on any board (2026-12-13)
+
+- **A text pattern for tracks can miss tracks without a word.** KiCad puts `(locked yes)` between a track's width and layer, so
+  rev E's checker, written on unlocked boards, would have skipped ralice's locked tracks and passed. Parse the
+  s-expressions, and compare the number of tracks read with the number in the file.
+- **Check a pad reader against KiCad on several projects.** Chamfered pads (insanemembrane) were read as rounded, which moved its
+  counts by a few. After the fix, ends within about 1 um of a pad's edge are the only known difference.
+- **File order is random.** KiCad saves new tracks by their random UUIDs. A cleanup that walked chains in file order gave a
+  corner 0.4 um off in some rebuilds and not in others. Sort by net, layer and position first, and rebuild at least
+  five times before calling a build repeatable: the first two runs agreed.
+- **`.gitignore` can hide a build folder.** webadf ignores `build/`, so `git add` of a folder by that name does nothing
+  useful. After adding new files, check that they are in the commit.
+- **Check a board's text in a rebuild too.** Copper and placement matched while the title on the board was the wrong revision.
+- **Lengthening corners suits an open board, not a dense one.** `lengthen_corners.py` fixed 33 of 41 on webadf rev E, but 12 of about
+  140 on ralice's dropin: there the corners sit in tight buses with no room, and only a re-route to the rule will fix them.
+- **How older boards stand (2026-12-13, no exceptions applied):** ralice interposer 45 single 90s, 55 compact 90s, 455 jogs,
+  148 staircases; ralice dropin 4, 139, 164, 92; ralice carrier 23, 0, 1, 2; webadf rev D 0, 34, 0 outside the regulator, 5.
+  They were accepted to earlier rules. Ask the owner before re-routing one.
+
+### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
+- **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
+  route on their own, rip the other nets' copper in a box around one failed connection. Route the failed one
+  first, re-route the ripped nets, and keep the result only if the unrouted count falls.
+- **Via optimiser** (`BatchOptimizer.optRouteItemOnBoard`). Take one net at a time: rip it, re-route it at a high
+  via cost, and keep the new route only if the net stays complete with fewer vias. Unlike a global via-cost run,
+  it can't lose connections. Freerouting's low via count comes from shoving, pull-tight and this optimiser, not
+  from a higher via price (about 1.1 mm for SMD-only nets).
+- **Negotiation memory** (`MazeRipupResolver`, `RipupMemory`). Make nets that already detour cheaper to push
+  through, and stop pairs of nets that keep ripping each other.
+- Freerouting's output can't be cleaned up to this standard afterwards: its 45-degree mode allows 90-degree bends
+  and chamfers corners by design.
+- Freerouting ships its own MCP server (stdio). Never use bridges that default to its public cloud: the board
+  leaves the machine. Prefer a JSON command line plus a result file (unrouted connections, vias, trackgeom
+  counts, DRC, copper hash) on our own router.
+- The KiCad IPC API needs a running KiCad window until KiCad 11, and KiCad 11 plans to drop the `pcbnew` Python
+  module. Plan the router's move before upgrading.

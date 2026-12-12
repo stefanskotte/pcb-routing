@@ -1,0 +1,220 @@
+---
+name: pcb-routing
+description: Use when routing, re-routing, cleaning up, checking or placing parts for copper on any KiCad PCB, old or new (45-degree rules, compact 90s, jogs, kinks, staircases, 90-degree corners, connector clearance, autorouting, Freerouting). The owner's standard and method, with its own checker and corner-fixing tools.
+---
+
+# PCB routing: rules and method
+
+The owner's standard for every KiCad board. It stands on its own: the rules are here, the tools are in `scripts/`, and nothing
+needs another project's checkout. Numbers from past boards are examples.
+
+| File | What it is |
+|---|---|
+| `scripts/check_board.py` | measures any board against section 1; plain Python, reads only |
+| `scripts/lengthen_corners.py` | fixes compact 90s, checked with DRC; KiCad's Python; writes a new file |
+| `scripts/trackgeom.py`, `kicad_board.py`, `test_tools.py` | the geometry rules, the board reader, the tools' tests |
+| `references/lessons.md` | what past boards taught; read it before placement, a router run or a cleanup |
+| `references/freerouting.md` | Freerouting's traps, if it is ever used again |
+| `references/code/` | copies of the A* routers and cleanup passes, to adapt |
+
+**Start here**
+- **Older board:** run `python3 scripts/check_board.py <board.kicad_pcb>` first and report the counts. Change nothing until the
+  owner says so: boards that are ordered or built usually stay as they are. To fix one: `lengthen_corners.py`, then redraw
+  what it prints as left (section 5), then the checker and DRC again.
+- **New board:** write `pcb-routing.json` beside the board before placement (critical nets, ports, fixed vendor copper; the
+  format is in `check_board.py`), follow section 3, and run the checker after every stage.
+- `check_board.py` does not replace KiCad's DRC. Run both.
+
+---
+
+## 1. The standard (binding on every board)
+
+In the owner's words:
+- "stick to 45deg turns in all cases where possible, dont make multiple <45deg to make a turn" (ralice)
+- "route in clean 45-degree steps only, never small (< 45 degree) bends along the way" (insanemembrane)
+- "no Freerouting, handroute to same standard" (webadf rev D)
+
+A finished board, measured on the whole board including fan-out copper:
+
+| Check | Target |
+|---|---|
+| off-45: a segment not at a multiple of 45 degrees (tolerance 0.5 degrees) | 0, except the segments of a pinned drifted turn (below) |
+| acute: a bend whose total turn is over 90 degrees | 0 |
+| kink: a bend whose total turn is not 0 or 45 degrees, nor a pinned drifted turn of 36-54 degrees | 0 |
+| hairpin: a merged bend of 90 degrees or less that hides a raw turn over 90 degrees (for example +135/-135 round a tiny segment) | 0 |
+| jog: a +45/-45 pair of turns whose middle segment is under **0.5 mm** | 0 |
+| compact 90: two 45-degree turns the *same* way with a middle under **0.5 mm** (trackgeom alone does not see it; check the run between any two consecutive turns) | 0 |
+| 90-degree bend (a single 90-degree turn; must be two 45-degree turns) | **0, no exceptions** (owner, 2026-12-10: "90 deg angles are not allowed") |
+| drifted turn: a single turn within ±20% of 45 degrees (36-54 degrees), last resort only | as few as possible; never two within 0.5 mm of each other (that adds up to a 90 or a kink); each pinned with net, layer, position, angle and reason (owner: "a percentage drift from 45deg if needed, as long is it's not going all the way to 90deg") |
+| staircase: 3 or more bends in one chain whose straight runs are each under **1 mm** | 0 on critical and clock nets; a quality item elsewhere |
+| KiCad DRC (zones refilled first) | 0 errors, 0 unconnected |
+
+**90-degree corners are never a leftover**, not even in fixed copper: re-route or move the neighbour.
+
+**Leftovers.** A leftover is allowed only when it cannot be removed without moving other copper, or when it sits in
+fixed copper (for example a vendor's regulator pattern). Each one is listed in the board's notes, or in a pinned JSON
+file that a test checks, with its net, layer, position and reason. A test must fail on a new leftover, and also on a
+pinned one that has gone.
+
+**Not turns.** Two tracks that meet inside a pad form a pad joint, not a turn. Turns are measured only at free nodes:
+a node that is not in a pad, not on a same-net via, and has exactly two segments.
+
+---
+
+## 2. Geometry definitions (use one implementation everywhere)
+
+The implementation is `scripts/trackgeom.py`, run through `scripts/check_board.py`. It is pure Python, so tests and pcbnew scripts
+can share it. A project that needs it in its own tests copies `scripts/` and names this skill as the source. Older copies
+(ralice's `trackgeom.py`, webadf's `check45.py`) miss some of section 1.
+
+- Segments shorter than 10 um are collapsed into a single node. Endpoints closer than 10 um are clustered by distance,
+  not by rounding.
+- Chains run between terminal nodes: pads, same-net vias, and nodes with anything other than exactly two segments.
+  A joint anywhere in a same-net via's copper counts as that via, even off its centre.
+- Consecutive turns separated by a segment shorter than the track width count as one bend, and their signed turns are
+  summed. Hairpins are still caught on the raw turns.
+- The jog limit is 0.5 mm (`JOG_MAX`). The staircase limit is 1 mm per run (`STAIR_SEG_MAX`): about three track
+  pitches, and twice the jog limit, so a deliberate 45-degree chamfer pair is not flagged.
+- Do **not** use "segment shorter than its own width" as the kink limit. It lets a 0.2 mm jog on a 0.15 mm track pass
+  (lenice found this out).
+
+---
+
+## 3. Pipeline
+
+1. **Board from code.** Placement, outline, planes and netclasses come from a generator script; the board file is never
+   edited by hand. Design rules live in the generator, along with a `.kicad_dru` file for any custom rules.
+2. **Fan-out.** Escape stubs and vias come first, made 45-degree themselves (straight, or straight-diagonal-straight; never an L, which is a 90-degree corner)
+   and locked. Check every pad is reached (lenice: 689 of 689). A pour stub must become fixed copper, or carry keepouts for other nets, because a zone gives way to
+   tracks routed later.
+3. **Route in stages**, one net group at a time, freezing each stage's copper before the next:
+   1. critical (clocks, short-length groups);
+   2. clock switches and other timing groups;
+   3. buses that must stay together (SRAM or SDRAM address and data);
+   4. power at class width;
+   5. multi-pin nets;
+   6. everything else.
+4. **Clean up** after every stage, not only at the end (section 5).
+5. **Check** (section 6). Write the board only when the result has 0 unconnected and DRC did not get worse.
+6. **Reproducible.** The same board in must give the same copper out, byte-identical. A test rebuilds the board and
+   compares it with the committed one.
+
+---
+
+## 4. The router: a deterministic 45-degree grid A*
+
+The base is `references/code/astar_router_ralice.py`; `route_lenice.py` with `route_core_lenice.c` is the faster one with
+negotiation. They run under KiCad's Python (pcbnew).
+
+- A* on a grid of 0.05 mm (0.025 mm where pins are fine), over the routing layers only. Plane layers are never
+  routing layers.
+- Segment directions: the eight multiples of 45 degrees (so a segment may run horizontal, vertical or diagonal; a *turn* between segments is a different thing). **The search itself allows only 45-degree turns**: the A* state carries the direction it arrived in, a step may change direction by 0 or 45 degrees only, and a turn needs a straight run of at least the jog limit (0.5 mm) since the previous turn. So a 90-degree corner, a jog or a staircase cannot be produced; do not rely on mitring afterwards. **Drift fallback (last resort):** only for a connection with no strict-45 route after rip-up, re-search that one connection allowing a single turn of 36-54 degrees (±20% of 45) at one spot; never a 90, never two drifted turns within 0.5 mm; record each one (net, layer, position, angle, reason) in the pinned list. There is a cost per 45-degree bend: 1.0 mm-equivalent, so two bends
+  (a jog) cost more than a short detour. There is a cost per via: 1.5 mm-equivalent.
+- A cell is open to a track only when its centre keeps the netclass clearance, plus half the track width, plus a 5 um
+  margin, from all other copper. That includes other nets' copper, keepouts and the board edge clearance. A via cell
+  must also keep its ring clear on every routing layer, and its drill clear of every other drill by the hole-to-hole
+  distance.
+- The search window is the box round the two ends plus about 8 mm.
+- **Rip-up:** a PathFinder-like FIFO queue, with a rising cost on nets that have already been re-routed, and a cap on
+  the number of reroutes. Lesson from ralice: naive rip-up cycles (60-120 reroutes, with the SDRAM nets displacing each
+  other), and higher rip costs alone did not stop it. When that happens the cause is placement or pinout, not the
+  router. Plan placement and pinout together (ralice's fourth ruling).
+- **Use negotiated congestion (PathFinder proper), not FIFO rip-up, on a dense board.** lenice: dropin-style rip-up
+  cycled (100-200 nets queued for thousands of reroutes). Negotiation converged: every net is re-routed each round
+  through shared space, with a present-congestion cost that rises per round and a history cost on cells that stay
+  contested. Conflicts fell 373 -> 139 over 25 rounds and failing connections 215 -> about 100. It is slow (about
+  3 h for 25 rounds on 1642 connections) and flattens out; raising the present cost faster did not help.
+- **Things that did not help on lenice:** a higher via cost (3.0 against 1.5: 28% fewer vias, a few percent more
+  failures); keep-complete (never accept a less complete re-route: 107 against 74 left); restarting negotiation on
+  a settled board (206 -> 241 nets in conflict). None of them replaces placement.
+- **Floor check first:** route each failing net alone through everything else. If all of them route, the limit is
+  congestion (fix with negotiation or placement), not blocked pins.
+- Route each net at its class width. Never neck a track down below class width. If a neck is unavoidable, widen it
+  back afterwards (ralice's `widen_thin`) and allow it in a named custom rule.
+- Its routes are added as locked tracks and vias; the board's DRC then checks them.
+
+---
+
+## 5. Cleanup passes (order matters; check clearance before every change)
+
+Each change is checked against other nets' tracks, vias, pads and NPTH holes, against keepouts and against the board
+edge before it is applied. If every variant would break clearance, the item is kept and recorded as blocked.
+
+1. **Micro segments** (under 10 um): delete them. At a free node, move the corner to where the neighbouring lines
+   intersect. (`references/code/trackclean.py`)
+2. **Collinear neighbours** at a free node: merge them into one segment.
+3. **Jogs** (a +45/-45 pair with a middle under 0.5 mm): slide one outer segment sideways onto the other's line. The far
+   corner slides along its neighbour's line, or moves within its own pad or via. (`references/code/trackclean.py`; 
+   `references/code/dejog_webadf.py`)
+4. **Hairpins**: straighten them the same way.
+5. **Composite acute bends** (90 + 45 degrees within one track width): lengthen the middle segment so they become two
+   separate bends.
+6. **Anti-jag straightening** (`references/code/straighten.py`, from the owner's A600 hand edits):
+   - Cut each trace into chains between fixed points: pads, vias and junctions of 3 or more pieces.
+   - Along a chain, replace the **longest window first** with a straight line, or with a single bend if no straight
+     line fits.
+   - The replacement must stay within about 0.6 mm of the original (Hausdorff distance) and keep its clearance.
+   - Of the two possible bend orders, keep the one nearer the original. That way a long 45-degree run is kept and
+     extended.
+   - A 45-degree line with a small sideways step in it becomes one straight line.
+   - A chain that twists its way into a via becomes one long 45-degree run, extended until it lines up with the via,
+     then one straight run in.
+7. **90-degree corners** (from fan-out, pads or older copper): replace each with two 45-degree bends at least 0.5 mm apart (draw 0.502 mm; `references/code/dejog_webadf.py`), or the fix is itself a compact 90. If the chamfer does not fit, move the neighbouring copper or re-route the net; a 90-degree corner is never pinned or waived.
+   **Compact 90s:** run `scripts/lengthen_corners.py`, which grows the middle segment to 0.502 mm along both outer legs. Redraw what
+   it leaves: end the diagonal inside the pin's own pad, replace a zig-zag with one diagonal, or move the neighbour a little.
+   Never pinned.
+8. **Staircases** on critical and clock nets: straighten them. Failing that, re-route them with the A* router at a high
+   bend cost, on the same layer first and then allowing layer changes.
+9. **Dangling copper**: remove it only by KiCad connectivity (`BuildConnectivity`, `TestTrackEndpointDangling`), never
+   by a hand-written endpoint test, which deletes T-junction copper. Undo the step if the unconnected count rises.
+10. **Re-run.** Run DRC again after cleanup and refuse the result if it got worse. Run the cleanup twice: the second run
+    must change nothing.
+
+Report the segments and bends per net before and after cleanup.
+
+---
+
+## 6. Tests every routed board should have
+
+- `test_fully_routed`: DRC reports 0 unconnected.
+- `test_track_angles` (or the trackgeom equivalents): every count in section 1 is 0, apart from the pinned lists. It
+  must **fail on an unrouted board**: assert that tracks exist, so the test can never pass on an empty board.
+- Zero 90-degree corners and zero compact 90s, no pinned list for either. A pinned list of drifted turns, each checked to be 36-54 degrees and more than 0.5 mm from the next. A pinned list of staircases (non-critical nets only). For both lists, the test fails on a new item and on a pinned item that has gone.
+- Connector and screw-hole clearance (`references/lessons.md`): accepted cases pinned with their gap. The test fails on a new part, a closer
+  one and a pinned one that is gone.
+- Class widths: each track is at least its class minimum. A track wider than its class appears only as a recorded
+  exception.
+- Power widths, and plane continuity (no plane island held by a single via).
+- Reproducibility: the rebuilt board equals the committed board.
+- Board tests may run on a board outside the repo through an environment variable, as lenice does with
+  `AMIDOODLE_BOARD`.
+
+---
+
+## 7. Process rules
+
+- **No Freerouting** on new work (owner, 2026-12-10: "it doesnt work well"). It stalled at 67-89% on lenice, left
+  kinks, and is not exactly repeatable.
+- The owner runs several projects' routing jobs at once. Only ever stop or count your own processes, identified by PID,
+  process group or work directory. Never `pkill` by name.
+- Run long jobs under `caffeinate -i` in their own process group. Cap them by work done (passes or reroutes), not by
+  wall clock; a guard is only a safety net.
+- Poll your own jobs to completion before you report. Never say a job is running without checking its process.
+- Stopping rule for iterative rounds: stop after two rounds in a row that each clear less than 10% of what remains.
+- Keep scratch boards outside the repo (for example `~/.cache/<project>/route/<run>/`). Commit only the finished board.
+- Record every run as a row in the board's routing notes (change, result), and every rule decision with its reason.
+
+---
+
+## 8. Keeping this skill current
+
+This is the one home of the standard. After every board, and whenever the owner rules on something:
+
+1. A rule goes in section 1, in the owner's words with the date. Then check that sections 2, 5 and 6 and `check_board.py` say the
+   same: a lesson added only to the lessons file left step 7 of section 5 telling people to make compact 90s.
+2. A lesson goes in `references/lessons.md`, under its topic, with the board, the date and the number measured.
+3. A tool that would help on another board goes in `scripts/`, with no project paths or names in it and a test in
+   `test_tools.py`. Change a tool here first, then in the projects that copied it.
+4. Run `python3 scripts/test_tools.py`, and `check_board.py` on one older board.
+5. The skill is a git repo, shared with others. Pull before editing, read the file again just before changing it, and commit each
+   change with its reason. Push when the owner asks.
