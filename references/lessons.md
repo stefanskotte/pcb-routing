@@ -272,6 +272,38 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
 - Size the number of concurrent runs to the free cores, not to the total. The owner runs other projects on the
   same machine. On lenice, 9 runs on 10 cores with a load average of 16-27 got about 55% of a core each.
 - In a headless pcbnew log, KiCad's line `assert "traits" failed in Get(): create wxApp` is harmless.
+- A subagent that is "waiting on background work" can end its turn and never come back. On lenice, the routing
+  implementer went idle at about 02:00, after its last smoke run. It never started the planned full run, never
+  wrote a report, and the controller only noticed 10 hours later. When the controller wakes, it checks: does each
+  implementer still exist (ListAgents), is the run log still being written, and has the progress log gained a line.
+  If an implementer has gone quiet, resume it with a concrete next step. Never just wait.
+- Don't run smoke tests alongside a full run's early negotiation rounds unless the free cores cover both. On
+  lenice, four smokes next to the full run stretched negotiation round 0 from about 25 minutes to 56.
+- Tell the implementer to clear any new placement variant with the controller before routing it. Unplanned
+  variant runs compete with the main run for the cores.
+
+### Negotiation and leftovers (lenice part 8, 2026-12-13)
+- **Present-cost cap.** If PathFinder's present-congestion factor (`pres`) is capped too low, negotiation
+  plateaus: the conflicts stop falling while the unrouted count stays small.
+  - On lenice, with pres capped at 3.0 and growing ×1.5 per round, conflicts stopped falling from round 13
+    (220-225 nets in conflict) through round 20, at 6 unrouted.
+  - Signal: the conflict count stays flat for three rounds at the cap. Raise the cap rather than running more
+    rounds. The lenice re-run uses a cap of 6.0 with growth ×1.25; check its outcome before treating these values
+    as proven.
+- **Last-mile rip-up plus the per-net via optimiser** was the best combination in smoke tests. The two are
+  complementary: last-mile clears the leftovers, and the via optimiser then removes 10-15% of vias without losing
+  a connection.
+
+  | Area | Unrouted before | Unrouted after | Vias before → after |
+  |---|---|---|---|
+  | lenice corridor | 38 | 4 | 1213 → 1031 |
+  | lenice bottom band | 23 | 9 | 1192 → 1054 |
+
+  Negotiation memory, detour-friendliness and the layer-direction cost, each on its own, moved the unrouted count
+  by only ±10% (35, 33 and 35 against a base of 38). The layer-direction cost hurt the power nets.
+- **What top-side assembly costs.** Moving all resistors to the top raised the corridor's unrouted count from 4 to
+  10. Also moving the non-decoupling capacitors gave 7 unrouted and about 6% more vias, with about half as many
+  parts on the back (458 → 245). Measure each top-side batch with the same smoke test before committing to it.
 
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
