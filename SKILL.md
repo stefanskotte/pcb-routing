@@ -217,4 +217,5 @@ This is the one home of the standard. After every board, and whenever the owner 
    `test_tools.py`. Change a tool here first, then in the projects that copied it.
 4. Run `python3 scripts/test_tools.py`, and `check_board.py` on one older board.
 5. The skill is a git repo, shared with others. Pull before editing, read the file again just before changing it, and commit each
-   change with its reason. Push when the owner asks.
+   change with its reason, then push (standing owner approval, 2026-12-13). `~/.claude/rules/pcb-routing.md` carries this rule
+   to every project.
