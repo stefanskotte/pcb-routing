@@ -210,6 +210,12 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   selected net on one side.
 - Amiga: Gary's `_ROMEN` is asserted on reads only (PRW=1). A ROM you can write in place needs its own address
   decode for /WE.
+- Use long routing waits (lenice, 2026-12-14: about 10 h left on three full runs). Schematic-only work that
+  touches different files than the routing (new sheet, its tests, the BOM, the design doc) can go ahead in a
+  separate git worktree, so neither job's files collide. Leave the board and placement files alone there; that
+  block gets placed and routed later as a local re-place and area re-route. Make the fab outputs (gerbers,
+  drill, position, final DRC and silkscreen) only after the last schematic change has been placed and routed,
+  or they get thrown away.
 
 ---
 
