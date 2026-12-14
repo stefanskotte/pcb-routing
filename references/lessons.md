@@ -229,6 +229,11 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   the 12 MHz crystal on XIN.
 - A new symbol in a shared .kicad_sym breaks tests that regex the whole file for one symbol's pins. Parse the one
   symbol by name.
+- A polarity-sensitive SMPS inductor needs a polarity-marked footprint and the reference design's pin order. The
+  RP2350 core regulator is one (datasheet 6.3.8.3); a generic L land pattern loses both (lenice 5R9 review,
+  2026-12-14). Copy the reference's footprint and test that pad 1 sits on the right net.
+- A 2x5 USB header for a standard front-panel cable must not have a pin 9 (the key). A full 2x5 header stops
+  the cable seating. Use a footprint without pad 9 and a keyed part, and test that the pad is absent.
 
 ---
 
