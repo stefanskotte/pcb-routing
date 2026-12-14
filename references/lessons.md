@@ -216,6 +216,19 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   block gets placed and routed later as a local re-place and area re-route. Make the fab outputs (gerbers,
   drill, position, final DRC and silkscreen) only after the last schematic change has been placed and routed,
   or they get thrown away.
+- A schematic-only task that adds parts, or swaps a part under an existing ref, turns the board parity and
+  placement tests red until the re-place (lenice 5R9, 2026-12-14: 17 tests). Hand those tests over as the layout
+  task's to-do list; don't touch the board in the schematic task.
+- kicad-cli runs leave `~<project>.kicad_pro.lck` lock files, and `git add hardware/` committed one. Ignore `*.lck`
+  everywhere, not only `*.kicad_sch.lck`.
+- Generating a new sheet: a free-room scan per part is quadratic. A column packer placed about 70 symbols
+  instantly. Take each stub's direction from the library pin's angle, not from its x offset, and tie stacked pins
+  only once.
+- Before you wire an external clock to an MCU's "clock input" GPIO, check the MCU's PLL reference path. On the
+  RP2350 only XIN feeds the PLLs (datasheet 8.6.1); a GPIN pin can't. lenice ended up with a 0R choice of 7M or
+  the 12 MHz crystal on XIN.
+- A new symbol in a shared .kicad_sym breaks tests that regex the whole file for one symbol's pins. Parse the one
+  symbol by name.
 
 ---
 
