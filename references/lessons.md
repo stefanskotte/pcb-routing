@@ -287,9 +287,13 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   plateaus: the conflicts stop falling while the unrouted count stays small.
   - On lenice, with pres capped at 3.0 and growing ×1.5 per round, conflicts stopped falling from round 13
     (220-225 nets in conflict) through round 20, at 6 unrouted.
-  - Signal: the conflict count stays flat for three rounds at the cap. Raise the cap rather than running more
-    rounds. The lenice re-run uses a cap of 6.0 with growth ×1.25; check its outcome before treating these values
-    as proven.
+  - Raising the cap barely helped. A re-run with a cap of 6.0 and growth ×1.25 tracked the old run round for
+    round: 241 against 243 conflicts at round 11, and 209 against 222 at round 20. It ended at 191 after 25 rounds
+    (about 13.5 hours).
+  - It also settled worse: 176 connections failing at the settle, against 85 on an earlier lenice placement with
+    the lower cap.
+  - So a flat conflict count is a sign of over-capacity, not of a low cap. Don't buy more rounds or a higher cap.
+    Find where the conflicting nets sit and fix the placement there, or hand the leftovers to last-mile rip-up.
 - **Last-mile rip-up plus the per-net via optimiser** was the best combination in smoke tests. The two are
   complementary: last-mile clears the leftovers, and the via optimiser then removes 10-15% of vias without losing
   a connection.
