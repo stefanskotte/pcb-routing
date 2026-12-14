@@ -103,8 +103,8 @@ can share it. A project that needs it in its own tests copies `scripts/` and nam
    5. a second last-mile pass on whatever the repair left failing.
 5. **If leftovers remain, look at placement, not the router.**
    1. Run `scripts/leftover_grid.py` on the result.
-   2. If the leftovers cluster in one or two cells, build a placement variant that spreads only that spot: more
-      via room there, and decaps allowed onto the other side.
+   2. If the leftovers cluster in one or two cells, build a placement variant that spreads only that spot: an escape
+      ring of 1.5-2 mm round the crowded parts, more via room, and decaps allowed onto the other side.
    3. Rank it against the current placement with a smoke test of that area: last-mile plus via optimiser, the
       same window and the same starting state.
    4. Run the whole board again only if the variant is clearly better, meaning fewer failing with vias within +5%.
@@ -154,6 +154,10 @@ negotiation. They run under KiCad's Python (pcbnew).
 - **Per-net via optimiser.** Rip one net, re-route it at a high via cost (4.0), and keep the new route only if the
   net stays complete with fewer vias and is at most 10% (plus 2 mm) longer. It never loses a connection.
   lenice: −8% vias over the whole board.
+- **Save the negotiated state** (lenice: `negotiated.json`, resumed with `--from-negotiated`). Negotiation is most of
+  a full run's time (about 14 h on lenice). Every later step (last-mile settings, via optimiser, cleanup) can then
+  be tried from the saved state in a few hours.
+- **One last-mile pass does most of the work.** On lenice d36, pass 2 gained 4 connections for about 2 h.
 - **A JSON command line and a result file.** Every router option comes in as a JSON `{setting: value}` file. Every
   run writes a result file holding the unrouted count, vias, DRC, trackgeom counts and a copper hash. That way
   runs can be compared and the record of runs is the progress log.

@@ -323,8 +323,15 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   | lenice corridor | 38 | 4 | 1213 → 1031 |
   | lenice bottom band | 23 | 9 | 1192 → 1054 |
 
-  Negotiation memory, detour-friendliness and the layer-direction cost, each on its own, moved the unrouted count
-  by only ±10% (35, 33 and 35 against a base of 38). The layer-direction cost hurt the power nets.
+  Negotiation memory, detour-friendliness and the layer-direction cost each did little or harm (failing count):
+
+  | Option | Bottom band (base 23) | Corridor (base 38) |
+  |---|---|---|
+  | detour-scaled rip cost | 32 | 33 |
+  | pairwise rip-up memory | 26 | 35 |
+  | layer-direction cost 0.5 | 76 | 35 |
+
+  The layer-direction cost hurt the power nets. Drop all three.
 - **What top-side assembly costs.** Moving all resistors to the top raised the corridor's unrouted count from 4 to
   10. Also moving the non-decoupling capacitors gave 7 unrouted and about 6% more vias, with about half as many
   parts on the back (458 → 245). Measure each top-side batch with the same smoke test before committing to it.
