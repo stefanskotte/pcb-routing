@@ -294,6 +294,20 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
     the lower cap.
   - So a flat conflict count is a sign of over-capacity, not of a low cap. Don't buy more rounds or a higher cap.
     Find where the conflicting nets sit and fix the placement there, or hand the leftovers to last-mile rip-up.
+- **Full-board result with last-mile rip-up (lenice d36, 2026-12-14).** On a 1681-connection six-layer board,
+  last-mile is what turned a stuck negotiation into a near-complete board:
+
+  | Phase | Failing | Tries kept | Time |
+  |---|---|---|---|
+  | after negotiation | 176 | | |
+  | last-mile | 58 | 53 of 238 | 3.4 h |
+  | via optimiser | | | 0.4 h; vias 4007 → 3683 (−8%), no connection lost |
+  | repair last-mile, after plane repair | 48 | 49 of 219 | 2.7 h |
+
+  The total was 21.6 h, with DRC at 0 errors and trackgeom at 0 apart from staircases.
+  - Budget for last-mile: it costs as much wall time as the whole of negotiation's tail.
+  - Rounds 13-24 of negotiation bought fewer conflicts than one hour of last-mile did. Cap negotiation at the
+    plateau (three flat rounds) and move on to last-mile.
 - **Last-mile rip-up plus the per-net via optimiser** was the best combination in smoke tests. The two are
   complementary: last-mile clears the leftovers, and the via optimiser then removes 10-15% of vias without losing
   a connection.
