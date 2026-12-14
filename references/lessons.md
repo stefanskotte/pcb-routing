@@ -308,6 +308,12 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   - Budget for last-mile: it costs as much wall time as the whole of negotiation's tail.
   - Rounds 13-24 of negotiation bought fewer conflicts than one hour of last-mile did. Cap negotiation at the
     plateau (three flat rounds) and move on to last-mile.
+- **Map the leftovers, then spread locally.** Bin a full run's unrouted connections on a 10 mm grid.
+  - On lenice d36, 12 of 48 sat in two cells: a data bus between back-side transceivers, a flash and a buffer, with
+    their decaps beside them, all on B.Cu.
+  - A local spread of that cluster (variant A2: more via room there, decaps allowed onto F.Cu) took the area's
+    smoke test from 6 failing to 1, with vias +0.8%.
+  - A local spread is cheap and keeps the rest of the board's results. Prefer it to a whole-board re-place.
 - **Last-mile rip-up plus the per-net via optimiser** was the best combination in smoke tests. The two are
   complementary: last-mile clears the leftovers, and the via optimiser then removes 10-15% of vias without losing
   a connection.
