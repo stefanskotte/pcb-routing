@@ -1,4 +1,4 @@
-// Reference copy from ~/Devel/lenice/tools/route_core.c at 44bd3e3 (copied 2026-12-13). Project-bound: adapt it, it does not run from here.
+/* Reference copy from ~/Devel/lenice/tools/route_core.c at 01342b7 (copied 2026-12-14; task 5R8, pending task review). Project-bound: adapt it, it does not run from here. */
 /* route_core.c: the fast part of tools/grid_route.py, the Amidoodle board's scripted 45-degree router.
 
    Search and clearance fields in C, loaded through ctypes by KiCad's Python (which has no numpy). grid_route.py

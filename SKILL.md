@@ -15,7 +15,8 @@ needs another project's checkout. Numbers from past boards are examples.
 | `scripts/trackgeom.py`, `kicad_board.py`, `test_tools.py` | the geometry rules, the board reader, the tools' tests |
 | `references/lessons.md` | what past boards taught; read it before placement, a router run or a cleanup |
 | `references/freerouting.md` | Freerouting's traps, if it is ever used again |
-| `references/code/` | copies of the A* routers and cleanup passes, to adapt |
+| `scripts/leftover_grid.py` | maps a board's unrouted connections on a grid (default 10 mm), to find placement clusters; plain Python plus kicad-cli |
+| `references/code/` | copies of the A* routers and cleanup passes, to adapt; `grid_route_lenice.py` has negotiation with a plateau stop, last-mile rip-up and the per-net via optimiser |
 
 **Start here**
 - **Older board:** run `python3 scripts/check_board.py <board.kicad_pcb>` first and report the counts. Change nothing until the
@@ -94,9 +95,23 @@ can share it. A project that needs it in its own tests copies `scripts/` and nam
    4. power at class width;
    5. multi-pin nets;
    6. everything else.
-4. **Clean up** after every stage, not only at the end (section 5).
-5. **Check** (section 6). Write the board only when the result has 0 unconnected and DRC did not get worse.
-6. **Reproducible.** The same board in must give the same copper out, byte-identical. A test rebuilds the board and
+4. **Close the leftovers** (lenice 2026-12-14; numbers in `references/lessons.md`):
+   1. negotiate, and stop at the plateau: three rounds without a new 2% low in conflicts, at most about 14 rounds;
+   2. last-mile rip-up on what is still failing (section 4);
+   3. the per-net via optimiser;
+   4. straighten, then repair the planes;
+   5. a second last-mile pass on whatever the repair left failing.
+5. **If leftovers remain, look at placement, not the router.**
+   1. Run `scripts/leftover_grid.py` on the result.
+   2. If the leftovers cluster in one or two cells, build a placement variant that spreads only that spot: more
+      via room there, and decaps allowed onto the other side.
+   3. Rank it against the current placement with a smoke test of that area: last-mile plus via optimiser, the
+      same window and the same starting state.
+   4. Run the whole board again only if the variant is clearly better, meaning fewer failing with vias within +5%.
+   5. Change one variable per full run. A full run takes 10-20 h on a dense board.
+6. **Clean up** after every stage, not only at the end (section 5).
+7. **Check** (section 6). Write the board only when the result has 0 unconnected and DRC did not get worse.
+8. **Reproducible.** The same board in must give the same copper out, byte-identical. A test rebuilds the board and
    compares it with the committed one.
 
 ---
@@ -127,6 +142,21 @@ negotiation. They run under KiCad's Python (pcbnew).
 - **Things that did not help on lenice:** a higher via cost (3.0 against 1.5: 28% fewer vias, a few percent more
   failures); keep-complete (never accept a less complete re-route: 107 against 74 left); restarting negotiation on
   a settled board (206 -> 241 nets in conflict). None of them replaces placement.
+- **Present-cost cap.** When conflicts stay flat at the cap, the board is over capacity. Raising the cap (lenice: 3.0
+  to 6.0) gained only 222 → 209 conflicts by round 20. Stop at the plateau and move to last-mile.
+- **Last-mile rip-up.** For each connection still failing:
+  1. Rip the other nets' copper in a growing box round it (where it crosses others, then boxes of 1, 3 and 6 mm).
+  2. Route the failing connection first, then re-route the ripped nets.
+  3. Keep the result only if the board's failing count falls; otherwise restore the snapshot exactly.
+  4. Never rip frozen nets.
+
+  lenice: 176 → 58 failing in 3.4 h.
+- **Per-net via optimiser.** Rip one net, re-route it at a high via cost (4.0), and keep the new route only if the
+  net stays complete with fewer vias and is at most 10% (plus 2 mm) longer. It never loses a connection.
+  lenice: −8% vias over the whole board.
+- **A JSON command line and a result file.** Every router option comes in as a JSON `{setting: value}` file. Every
+  run writes a result file holding the unrouted count, vias, DRC, trackgeom counts and a copper hash. That way
+  runs can be compared and the record of runs is the progress log.
 - **Floor check first:** route each failing net alone through everything else. If all of them route, the limit is
   congestion (fix with negotiation or placement), not blocked pins.
 - Route each net at its class width. Never neck a track down below class width. If a neck is unavoidable, widen it

@@ -1,4 +1,4 @@
-# Reference copy from ~/Devel/lenice/tools/route.py at 4d0f50a (copied 2026-12-13). Project-bound: adapt it, it does not run from here.
+# Reference copy from ~/Devel/lenice/tools/route.py at 01342b7 (copied 2026-12-14; task 5R8, pending task review). Project-bound: adapt it, it does not run from here.
 #!/usr/bin/env python3
 """Route hardware/2000ATX.kicad_pcb.  Runs after tools/build_pcb.py.
 
@@ -23,8 +23,13 @@ Steps, in order:
      A*; no Freerouting, owner 2026-12-10), in stages, each net at its class
      width: the clocks (then frozen), the chip RAM nets together, the power
      nets, then everything else; then negotiated congestion (PathFinder) for
-     what did not fit; then the anti-jag straightening pass, run until it
-     changes nothing; then plane repair (no plane cut into pieces by vias).
+     what did not fit; then, when their settings are on (--params, part 8),
+     last-mile rip-up of what is still failing and the per-net via
+     optimiser; then the anti-jag straightening pass, run until it changes
+     nothing; then plane repair (no plane cut into pieces by vias).
+     --params FILE sets grid_route settings ({"LAST_MILE": 2, ...});
+     --result FILE writes unrouted, vias, trackgeom counts, KiCad DRC,
+     copper hash and the failing nets as JSON.
   5. The copper is written, the zones refilled, every fan-out checked to
      still reach its plane or via, dangling copper dropped by KiCad's own
      connectivity (undone if a connection is lost), and the board saved with
@@ -768,7 +773,9 @@ def route_board(board, pcbnew, args, ram, summary):
         summary["from_stages"] = str(args.from_stages)
     for name, nets, frozen in ([] if args.from_stages else plan_stages):
         t0, made = time.time(), 0
-        for net in nets:
+        for k, net in enumerate(nets, 1):
+            if k % (4 * grid_route.PROGRESS_EVERY) == 0:
+                print(f"stage {name}: {k} of {len(nets)} nets, {time.time() - t0:.0f} s", flush=True)
             res = grid_route.route_net(router, plans[net])
             made += res["made"]
             if res["failed"]:
@@ -789,14 +796,26 @@ def route_board(board, pcbnew, args, ram, summary):
             "phases": summary["phases"]}), encoding="utf-8")
     t0 = time.time()
     frozen_nets = {n for _, nets, fz in plan_stages if fz for n in nets}
-    queue = [n for n in order if n in failing and n not in frozen_nets]
-    rip = grid_route.negotiate(router, plans, order, queue, start_failed={n: failing[n] for n in queue})
-    left = {n: v for n, v in failing.items() if n in frozen_nets}
-    left.update(rip["left"])
-    summary["phases"].append({"name": "negotiate", "iterations": rip["iterations"], "history": rip["history"],
-                              "failing_before": sum(failing.values()),
-                              "failing_after": sum(left.values()), "seconds": round(time.time() - t0, 1)})
-    print(f"negotiate: {summary['phases'][-1]}", flush=True)
+    if args.from_negotiated:
+        saved = json.loads(Path(args.from_negotiated).read_text(encoding="utf-8"))
+        router.rip(sorted(router.routed))
+        for net, rec in sorted(saved["routed"].items()):
+            router.add_routed(net, *grid_route.load_copper(rec))
+        left = dict(saved["left"])
+        summary["phases"] = saved["phases"]
+        summary["from_negotiated"] = str(args.from_negotiated)
+    else:
+        queue = [n for n in order if n in failing and n not in frozen_nets]
+        rip = grid_route.negotiate(router, plans, order, queue, start_failed={n: failing[n] for n in queue})
+        left = {n: v for n, v in failing.items() if n in frozen_nets}
+        left.update(rip["left"])
+        summary["phases"].append({"name": "negotiate", "iterations": rip["iterations"], "history": rip["history"],
+                                  "failing_before": sum(failing.values()),
+                                  "failing_after": sum(left.values()), "seconds": round(time.time() - t0, 1)})
+        print(f"negotiate: {summary['phases'][-1]}", flush=True)
+        (args.workdir / "negotiated.json").write_text(json.dumps({
+            "routed": router.routed, "left": left, "phases": summary["phases"]}), encoding="utf-8")
+    left = after_negotiation(router, plans, order, left, frozen_nets, summary)
     import trackgeom
     before = trackgeom.per_net(*grid_route.geometry_records(router))
     t0 = time.time()
@@ -818,6 +837,27 @@ def route_board(board, pcbnew, args, ram, summary):
     summary["failing"] = dict(sorted(left.items()))
     summary["route_seconds"] = round(time.time() - started, 1)
     return router, plans, order
+
+
+def after_negotiation(router, plans, order, left, frozen, summary, label=""):
+    """Last-mile rip-up and the per-net via optimiser (part 8), each when its grid_route setting is on; returns
+    the nets still failing."""
+    import grid_route
+    if grid_route.LAST_MILE:
+        t0 = time.time()
+        lm = grid_route.last_mile(router, plans, order, {n: v for n, v in left.items() if n not in frozen}, frozen)
+        left = {n: v for n, v in left.items() if n in frozen}
+        left.update(lm["left"])
+        summary["phases"].append({"name": "last_mile" + label, "failing_after": sum(left.values()),
+                                  "kept": [r for r in lm["rows"] if r[5]], "tries": len(lm["rows"]),
+                                  "seconds": round(time.time() - t0, 1)})
+        print(f"last-mile{label}: {summary['phases'][-1]}", flush=True)
+    if grid_route.VIA_OPT_COST and not label:
+        t0 = time.time()
+        vo = grid_route.optimise_vias(router, plans, order, left, frozen)
+        summary["phases"].append({"name": "via_opt", **vo, "seconds": round(time.time() - t0, 1)})
+        print(f"via optimiser: {summary['phases'][-1]}", flush=True)
+    return left
 
 
 def write_routed(board, router):
@@ -865,6 +905,9 @@ def repair_planes(board, pcbnew, args, router, plans, order, summary):
         for n in nets:
             summary["failing"].pop(n, None)
         summary["failing"].update(rip["left"])
+        frozen = set(getattr(router, "frozen", {}))
+        summary["failing"] = after_negotiation(router, plans, order, summary["failing"], frozen, summary,
+                                               label=f" (repair {len(rounds) + 1})")
         # the re-routed copper is straightened too (the next round checks the planes on what is saved)
         passes = []
         for _ in range(4):
@@ -1060,12 +1103,19 @@ def main(argv=None):
                              "then straighten, refill, repair planes and save")
     parser.add_argument("--from-stages", type=Path,
                         help="skip the routing stages: start rip-up from a stages.json an earlier run wrote")
+    parser.add_argument("--from-negotiated", type=Path,
+                        help="with --from-stages: skip negotiation too, from the negotiated.json an earlier run wrote")
     parser.add_argument("--refill-only", action="store_true",
                         help="refill the zones of an already routed board and save")
     parser.add_argument("--via-cost", type=float,
                         help="try-out: grid_route.VIA_COST (mm-equivalent per via) for this run")
     parser.add_argument("--keep-complete", action="store_true",
                         help="try-out: grid_route.KEEP_COMPLETE for this run")
+    parser.add_argument("--params", type=Path,
+                        help="JSON {grid_route setting: value} for this run (see grid_route.apply_params)")
+    parser.add_argument("--result", type=Path,
+                        help="write a JSON result: unrouted, vias, trackgeom counts, KiCad DRC (zones refilled), "
+                             "copper hash, failing nets, time")
     argv_used = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(argv)
     import grid_route
@@ -1073,6 +1123,8 @@ def main(argv=None):
         grid_route.VIA_COST = args.via_cost
     if args.keep_complete:
         grid_route.KEEP_COMPLETE = True
+    params = grid_route.apply_params(json.loads(args.params.read_text(encoding="utf-8"))) if args.params else {}
+    started = time.time()
 
     import pcbnew
     seed_uuids(pcbnew, args.board.read_bytes())
@@ -1107,6 +1159,8 @@ def main(argv=None):
         fill_zones(board, pcbnew)
         save(board, pcbnew, args.board)
         write_summary(args.workdir, board, summary)
+        if args.result:
+            write_result(args.result, args.board, args.workdir, summary, started)
         return
     first = []
     for attempt in range(FANOUT_ATTEMPTS):
@@ -1130,7 +1184,7 @@ def main(argv=None):
         print(f"unrouted after fan-out: {unrouted_count(board)}")
         return
     summary = {"fanout_pads": done, "unrouted_after_fanout": unrouted_count(board), "phases": [],
-               "via_cost": grid_route.VIA_COST, "keep_complete": grid_route.KEEP_COMPLETE}
+               "via_cost": grid_route.VIA_COST, "keep_complete": grid_route.KEEP_COMPLETE, "params": params}
     router, plans, order = route_board(board, pcbnew, args, ram, summary)
     repair_planes(board, pcbnew, args, router, plans, order, summary)
     router.close()
@@ -1141,6 +1195,48 @@ def main(argv=None):
     fill_zones(board, pcbnew)
     save(board, pcbnew, args.board)
     write_summary(args.workdir, board, summary)
+    if args.result:
+        write_result(args.result, args.board, args.workdir, summary, started)
+
+
+def drc_counts(path, workdir):
+    """KiCad's DRC of a saved board with the zones refilled (kicad-cli, on a copy beside it): {"errors": {type:
+    count}, "warnings": {type: count}, "unconnected": n}."""
+    import subprocess
+    from collections import Counter
+    from build_pcb import KICAD_CLI
+    copy = workdir / "drc-check.kicad_pcb"
+    copy.write_bytes(Path(path).read_bytes())
+    project = Path(path).with_suffix(".kicad_pro")
+    if project.exists():
+        copy.with_suffix(".kicad_pro").write_bytes(project.read_bytes())
+    report = workdir / "drc.json"
+    report.unlink(missing_ok=True)
+    proc = subprocess.run([KICAD_CLI, "pcb", "drc", "--refill-zones", "--format", "json", "-o", str(report),
+                           str(copy)], capture_output=True, text=True, check=False)
+    if not report.exists():
+        return {"failed": f"kicad-cli exit {proc.returncode}: {proc.stderr[-500:]}"}
+    data = json.loads(report.read_text(encoding="utf-8"))
+    viol = data.get("violations", [])
+    return {"errors": dict(sorted(Counter(v["type"] for v in viol if v["severity"] == "error").items())),
+            "warnings": dict(sorted(Counter(v["type"] for v in viol if v["severity"] != "error").items())),
+            "unconnected": len(data.get("unconnected_items", []))}
+
+
+def write_result(path, board_path, workdir, summary, started):
+    """The run's result as JSON (--result): what an agent or the owner compares runs by."""
+    import pcbnew
+    import geom_report
+    board = pcbnew.LoadBoard(str(board_path))
+    digest, items = geom_report.copper_hash(board)
+    result = {"board": str(board_path), "params": summary.get("params", {}), "unrouted": unrouted_count(board),
+              "vias": summary.get("vias"), "segments": summary.get("segments"),
+              "trackgeom": summary.get("geometry", {}), "drc": drc_counts(board_path, workdir),
+              "copper_hash": digest, "copper_items": items, "failing": summary.get("failing", {}),
+              "phases": [{k: v for k, v in ph.items() if k not in ("kept", "history")} for ph in summary["phases"]],
+              "seconds": round(time.time() - started, 1)}
+    Path(path).write_text(json.dumps(result, indent=1), encoding="utf-8")
+    print(f"result: {json.dumps({k: result[k] for k in ('unrouted', 'vias', 'drc', 'copper_hash')})}", flush=True)
 
 
 REMOVED_TRACKS = []           # removed items kept alive for the process (see drop_dangling_tracks)

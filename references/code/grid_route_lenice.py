@@ -1,0 +1,1396 @@
+# Reference copy from ~/Devel/lenice/tools/grid_route.py at 01342b7 (copied 2026-12-14; task 5R8, pending task review). Project-bound: adapt it, it does not run from here.
+"""Scripted 45-degree grid router for the Amidoodle board (runs under KiCad's Python, pcbnew).
+
+Based on ralice tools/boards/dropin_scripted.py (the owner's deterministic 45-degree grid A* router): eight
+directions, a cost per bend and per via, exact clearances per net class, routing layers only, rip-up and re-route.
+Same board in, same copper out: every order below is by name or position, and the search breaks ties by
+insertion order.
+
+The search and the clearance fields are in route_core.c (see its header), compiled with the system's cc into
+~/.cache/amidoodle on first use and loaded through ctypes: KiCad's Python has no numpy, and a whole-board route in
+pure Python would take days.
+
+Clearance model.  A grid point is open to a track of net n when its distance to every other net's copper is at least
+half the track width + the net's clearance + a margin; other copper counts its own clearance beyond the base 0.1 mm
+(Clock copper 0.3 mm, the 0.5 mm test pads, the 0.25 mm board edge).  The margin covers the track between grid
+points and depends on the step and on the copper (MARGIN_FIXED, MARGIN_ROUTED below).  A via point keeps
+its ring clear on every routing layer, its drill HOLE_TO_HOLE from every other drill, and its ring off SMD pads.
+
+Shape of the copper.  Every turn is 45 degrees and the run after a turn is at least MIN_RUN, so the router never
+draws a jog, a kink, an acute or a 90-degree bend (trackgeom's rules).  A track starts and ends inside a pad, on a
+via or on its own net's copper (a T joint), where the direction is free.
+"""
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import math
+import subprocess
+import time
+from pathlib import Path
+
+import pcbnew
+
+HERE = Path(__file__).resolve().parent
+CORE_SOURCE = HERE / "route_core.c"
+CACHE = Path.home() / ".cache" / "amidoodle"
+
+STEP = 0.05                    # grid, mm
+# Margins on the clearance, by step: between two grid points a track can come closer to other copper than at
+# either point.  Against copper of any shape (FIXED: pads, fan-out, pours, the frozen clocks) by up to half the
+# step; against the router's own copper (ROUTED: grid-point ends, 45-degree segments) by nothing on an orthogonal
+# step (a grid point cannot project into the inside of an orthogonal unit step) and by 0.0146 mm on a diagonal one
+# (a grid point beside a diagonal step: 1 step away from both ends, 0.707 from the middle).  So two parallel
+# orthogonal tracks may sit at exactly width + clearance (0.25 mm), as KiCad's DRC allows.  (With one 0.037 mm
+# margin everywhere, runs d12 and d20, negotiation left fewer nets in conflict per iteration, but the settled result
+# was no better: d12 101 unconnected, d18 with these margins 98.)
+MARGIN_FIXED = (0.026, 0.037)      # (orthogonal, diagonal step), mm
+MARGIN_ROUTED = (0.0, 0.016)
+MARGIN = MARGIN_FIXED[1]           # the strictest, for points checked on their own
+VIA_MARGIN = 0.002             # a via sits on a grid point: rounding only
+REACH = 0.6                    # fields hold distances up to this past an obstacle's own extra (mm)
+BASE_CLEARANCE = 0.1
+BEND_COST = 1.0                # mm-equivalent per 45-degree bend
+VIA_COST = 1.5                 # mm-equivalent per via
+MIN_RUN = 0.51                 # mm after every turn: no jog (trackgeom JOG_MAX 0.5) can form; 0.5 exactly
+                               # (10 steps) measured 0.49999 in float and counted as one (d12)
+HEURISTIC_WEIGHT = 1.3           # weighted A*: 3x faster than 1.0 on this board, and more completed (runs d1, d1b)
+AGAINST_GRAIN = 0.0            # extra cost per mm against a layer's preferred axis (LAYER_AXIS); 0: off
+LAYER_AXIS = (0, 1, 2, 0)      # F.Cu none, In2.Cu horizontal, In3.Cu vertical, B.Cu none
+COMPACT_MITRE = False          # off (owner, Addendum 2): every turn needs MIN_RUN since the last one, a 90 included
+MIN_RUN_NETS = {}              # net -> its own MIN_RUN (route.py: 1.0 mm on the clocks, so no staircase can form)
+WINDOWS = ((3.0, 200_000), (10.0, 1_000_000), (30.0, 3_000_000))   # (margin mm, expansion cap)
+# rip-up searches: rip and history costs make A* flood, so a stronger weight and larger caps (run d3: with the
+# plain ones, nets routed before "failed" in rip-up on the cap alone)
+RIP_WINDOWS = ((5.0, 2_000_000), (15.0, 8_000_000), (40.0, 20_000_000))
+RIP_HEURISTIC_WEIGHT = 2.0
+CLEAN_TRY = ((3.0, 200_000),)  # negotiation's quick clean attempt before a rip-mode route
+ROUTE_LAYERS = ("F.Cu", "In2.Cu", "In3.Cu", "B.Cu")
+EDGE_NET = 65533               # the board edge, as an obstacle "net"
+NO_NET = 65534                 # pads with no net
+VIA_IN_PAD_GAP = 0.05          # a via ring keeps this off any SMD pad
+
+
+def _core():
+    """The compiled route_core, rebuilt when its source changes."""
+    source = CORE_SOURCE.read_bytes()
+    lib = CACHE / f"route_core-{hashlib.sha256(source).hexdigest()[:16]}.dylib"
+    if not lib.exists():
+        CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = lib.with_suffix(".tmp")
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-o", str(tmp), str(CORE_SOURCE)], check=True)
+        tmp.rename(lib)
+    c = ctypes.CDLL(str(lib))
+    P, I, D = ctypes.c_void_p, ctypes.c_int, ctypes.c_double
+    DP, IP = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int)
+    c.g_new.restype = P
+    c.g_new.argtypes = [I, I, I, D]
+    c.g_free.argtypes = [P]
+    c.g_add_capsule.argtypes = [P, I, I, D, D, D, D, D, D, I, D]
+    c.g_add_polygon.argtypes = [P, I, I, DP, I, D, I, D]
+    c.g_add_edge.argtypes = [P, D, D, D, D, D, D, I, D]
+    c.g_clear.argtypes = [P, I, I, I, I, I]
+    c.g_novia_capsule.argtypes = [P, D, D, D, D, D]
+    c.g_novia_polygon.argtypes = [P, DP, I, D]
+    c.g_cells_polygon.argtypes = [P, I, DP, I, D, IP, I]
+    c.g_seen.argtypes = [P, I, I, I, I, I]
+    c.g_owner.argtypes = [P, I, I, I, I]
+    c.g_hist_add.argtypes = [P, I, I, I, I, I]
+    c.g_novia_at.argtypes = [P, I, I]
+    c.g_seg_free.argtypes = [P, I, I, I, I, I, I, I, I, I, I, I, I]
+    c.g_set_ripcost.argtypes = [P, I, D]
+    c.g_search.argtypes = [P, I, I, I, I, I, I, I, IP, I, IP, I, IP, I, DP, IP, I, IP, IP, I, I, I]
+    return c
+
+
+def _darr(values):
+    return (ctypes.c_double * len(values))(*values)
+
+
+def _iarr(values):
+    return (ctypes.c_int * max(1, len(values)))(*values)
+
+
+def _mm(v):
+    return v / 1e6
+
+
+def poly_points(poly_set):
+    """[(x, y) mm] of each outline of a SHAPE_POLY_SET."""
+    out = []
+    for k in range(poly_set.OutlineCount()):
+        o = poly_set.Outline(k)
+        out.append([(_mm(o.CPoint(i).x), _mm(o.CPoint(i).y)) for i in range(o.PointCount())])
+    return out
+
+
+def pad_polygons(pad, layer):
+    ps = pcbnew.SHAPE_POLY_SET()
+    pad.TransformShapeToPolygon(ps, layer, 0, pcbnew.FromMM(0.002), pcbnew.ERROR_OUTSIDE)
+    return poly_points(ps)
+
+
+def _flat(points):
+    return [v for p in points for v in p]
+
+
+class Router:
+    """The board's fixed copper in the FIXED field, routed copper in ROUTED; route nets into it."""
+
+    def __init__(self, board, rules, default_rule=(0.15, 0.1), via=(0.45, 0.2), hole_to_hole=0.25,
+                 edge_clearance=0.25, corner_radius=3.0, log=print):
+        self.b = board
+        self.rules = rules                         # net name -> (width, clearance)
+        self.default_rule = default_rule
+        self.via_d, self.via_drill = via
+        self.hole_to_hole = hole_to_hole
+        self.log = log
+        self.core = _core()
+        bb = board.GetBoardEdgesBoundingBox()
+        self.size = (_mm(bb.GetRight()), _mm(bb.GetBottom()))
+        self.nx = int(math.ceil(self.size[0] / STEP)) + 1
+        self.ny = int(math.ceil(self.size[1] / STEP)) + 1
+        self.layer_ids = [board.GetLayerID(n) for n in ROUTE_LAYERS]
+        self.lindex = {lid: k for k, lid in enumerate(self.layer_ids)}
+        self.g = self.core.g_new(self.nx, self.ny, len(ROUTE_LAYERS), STEP)
+        self.netcode = {}
+        for name, net in board.GetNetsByName().items():
+            self.netcode[str(name)] = net.GetNetCode()
+        self.routed = {}                           # net -> {"segs": [(l, (i, j), (i, j))], "vias": [(i, j)]}
+        self.buckets = {}                          # (bx, by) -> set of nets with routed copper there
+        self._fixed(board, _mm(bb.GetLeft()), _mm(bb.GetTop()), corner_radius, edge_clearance)
+
+    def close(self):
+        if self.g:
+            self.core.g_free(self.g)
+            self.g = None
+
+    # ---- rules ----------------------------------------------------------------------------------------------------
+    def rule(self, net):
+        return self.rules.get(net, self.default_rule)
+
+    def extra(self, net):
+        return max(0.0, self.rule(net)[1] - BASE_CLEARANCE)
+
+    def net_id(self, name):
+        code = self.netcode.get(name, 0)
+        return code if code > 0 else NO_NET
+
+    def reqs(self, net):
+        """(track requirement without margin, via requirement), um, at the base clearance: see MARGIN_FIXED /
+        MARGIN_ROUTED.  The net's own clearance beyond the base is `excess_um`; the search applies the larger of
+        the two classes' clearances (route_core.c cellcost)."""
+        w, _ = self.rule(net)
+        rt = int(math.ceil((w / 2 + BASE_CLEARANCE) * 1000 - 1e-6))
+        rv = int(math.ceil((self.via_d / 2 + BASE_CLEARANCE + VIA_MARGIN) * 1000))
+        return rt, rv
+
+    def excess_um(self, net):
+        return int(round(self.extra(net) * 1000))
+
+    def track_ok(self, net, k, a, b):
+        """True if a track of `net` on layer index k from grid point a to b keeps its clearances (as the search)."""
+        rt, _ = self.reqs(net)
+        return self.core.g_seg_free(self.g, self.net_id(net), rt, *margins_um(), self.excess_um(net), k,
+                                    a[0], a[1], b[0], b[1]) == 1
+
+    # ---- fixed copper -------------------------------------------------------------------------------------------
+    def _fixed(self, b, x0, y0, rc, edge_clearance):
+        c, g = self.core, self.g
+        c.g_add_edge(g, x0, y0, self.size[0], self.size[1], rc, edge_clearance - BASE_CLEARANCE, EDGE_NET, REACH)
+        self.pads = []                             # (pad, net name, {layer index: [polygons]})
+        hole_r = self.via_drill / 2 + self.hole_to_hole + VIA_MARGIN
+        for fp in b.GetFootprints():
+            for pad in fp.Pads():
+                net = pad.GetNetname()
+                nid = self.net_id(net) if pad.GetNetCode() > 0 else NO_NET
+                own = 0.0
+                polys = {}
+                for k, lid in enumerate(self.layer_ids):
+                    if not pad.IsOnLayer(lid):
+                        continue
+                    own = max(own, _mm(pad.GetOwnClearance(lid)))
+                    polys[k] = pad_polygons(pad, lid)
+                clr = max(self.rule(net)[1] if pad.GetNetCode() > 0 else BASE_CLEARANCE, own)
+                extra = max(0.0, clr - BASE_CLEARANCE)
+                for k, ps in polys.items():
+                    for pts in ps:
+                        c.g_add_polygon(g, 0, 1 << k, _darr(_flat(pts)), len(pts), extra, nid, REACH)
+                if pad.HasHole():
+                    p = pad.GetPosition()
+                    r = _mm(max(pad.GetDrillSize().x, pad.GetDrillSize().y)) / 2
+                    c.g_novia_capsule(g, _mm(p.x), _mm(p.y), _mm(p.x), _mm(p.y), r + hole_r)
+                elif polys:
+                    for ps in polys.values():
+                        for pts in ps:
+                            c.g_novia_polygon(g, _darr(_flat(pts)), len(pts), self.via_d / 2 + VIA_IN_PAD_GAP)
+                if polys:
+                    self.pads.append((pad, net, polys))
+        self.fixed_vias = {}                       # net -> [(x, y)]
+        self.fixed_zones = {}                      # net -> [(layer index, points)]
+        for t in b.GetTracks():
+            net = t.GetNetname()
+            nid = self.net_id(net)
+            if t.Type() == pcbnew.PCB_VIA_T:
+                p = t.GetPosition()
+                x, y = _mm(p.x), _mm(p.y)
+                c.g_add_capsule(g, 0, (1 << len(ROUTE_LAYERS)) - 1, x, y, x, y, _mm(t.GetWidth(pcbnew.F_Cu)) / 2,
+                                self.extra(net), nid, REACH)
+                c.g_novia_capsule(g, x, y, x, y, _mm(t.GetDrillValue()) / 2 + hole_r)
+                self.fixed_vias.setdefault(net, []).append((x, y))
+                continue
+            k = self.lindex.get(t.GetLayer())
+            if k is None:
+                continue
+            s, e = t.GetStart(), t.GetEnd()
+            c.g_add_capsule(g, 0, 1 << k, _mm(s.x), _mm(s.y), _mm(e.x), _mm(e.y), _mm(t.GetWidth()) / 2,
+                            self.extra(net), nid, REACH)
+        for z in b.Zones():
+            if z.GetIsRuleArea():
+                if z.GetDoNotAllowTracks() or z.GetDoNotAllowVias():
+                    raise SystemExit(f"keepout {z.GetZoneName()!r}: not handled by grid_route")
+                continue
+            for lid in z.GetLayerSet().CuStack():
+                k = self.lindex.get(lid)
+                if k is None:
+                    continue
+                net = z.GetNetname()
+                for pts in poly_points(z.Outline()):
+                    c.g_add_polygon(g, 0, 1 << k, _darr(_flat(pts)), len(pts), self.extra(net),
+                                    self.net_id(net), REACH)
+                    self.fixed_zones.setdefault(net, []).append((k, pts))
+
+    def own_vias(self, net):
+        """Grid points of the net's vias: routed and fan-out (rounded to the grid)."""
+        rec = self.routed.get(net, {"vias": []})
+        return sorted(set(map(tuple, rec["vias"])) | {self.ij(x, y) for x, y in self.fixed_vias.get(net, [])})
+
+    def forbid_vias(self, box):
+        """No new via in the box (x0, y0, x1, y1) mm."""
+        x0, y0, x1, y1 = box
+        xs = [x0, x1, x1, x0]
+        ys = [y0, y0, y1, y1]
+        self.core.g_novia_polygon(self.g, _darr([v for p in zip(xs, ys) for v in p]), 4, VIA_MARGIN)
+
+    # ---- cells ---------------------------------------------------------------------------------------------------
+    def cells_in(self, k, pts, inflate=-0.01):
+        n = 4096
+        while True:
+            buf = (ctypes.c_int * (3 * n))()
+            got = self.core.g_cells_polygon(self.g, k, _darr(_flat(pts)), len(pts), inflate, buf, n)
+            if got <= n:
+                return [(buf[3 * q], buf[3 * q + 1], buf[3 * q + 2]) for q in range(got)]
+            n = got
+
+    def ij(self, x, y):
+        return int(round(x / STEP)), int(round(y / STEP))
+
+    def xy(self, i, j):
+        return round(i * STEP, 6), round(j * STEP, 6)
+
+    # ---- routed copper -------------------------------------------------------------------------------------------
+    def _seg_cells(self, k, a, b):
+        (i0, j0), (i1, j1) = a, b
+        n = max(abs(i1 - i0), abs(j1 - j0))
+        if n == 0:
+            return [(k, i0, j0)]
+        di, dj = (i1 - i0) // n, (j1 - j0) // n
+        return [(k, i0 + di * m, j0 + dj * m) for m in range(n + 1)]
+
+    def _add_routed_field(self, net, segs, vias):
+        c, g = self.core, self.g
+        w = self.rule(net)[0]
+        nid, extra = self.net_id(net), self.extra(net)
+        for k, a, b in segs:
+            (xa, ya), (xb, yb) = self.xy(*a), self.xy(*b)
+            c.g_add_capsule(g, 1, 1 << k, xa, ya, xb, yb, w / 2, extra, nid, REACH)
+        for i, j in vias:
+            x, y = self.xy(i, j)
+            c.g_add_capsule(g, 1, (1 << len(ROUTE_LAYERS)) - 1, x, y, x, y, self.via_d / 2, extra, nid, REACH)
+
+    def _bucket_keys(self, segs, vias, pad=2.0):
+        keys = set()
+        for _, a, b in segs:
+            (xa, ya), (xb, yb) = self.xy(*a), self.xy(*b)
+            for bx in range(int((min(xa, xb) - pad) // 4), int((max(xa, xb) + pad) // 4) + 1):
+                for by in range(int((min(ya, yb) - pad) // 4), int((max(ya, yb) + pad) // 4) + 1):
+                    keys.add((bx, by))
+        for i, j in vias:
+            x, y = self.xy(i, j)
+            for bx in range(int((x - pad) // 4), int((x + pad) // 4) + 1):
+                for by in range(int((y - pad) // 4), int((y + pad) // 4) + 1):
+                    keys.add((bx, by))
+        return keys
+
+    def add_routed(self, net, segs, vias):
+        rec = self.routed.setdefault(net, {"segs": [], "vias": []})
+        rec["segs"] += segs
+        rec["vias"] += vias
+        self._add_routed_field(net, segs, vias)
+        for key in self._bucket_keys(segs, vias):
+            self.buckets.setdefault(key, set()).add(net)
+
+    def rip(self, nets):
+        """Remove the routed copper of `nets` and rebuild the ROUTED field where it was."""
+        box = None
+        for net in sorted(nets):
+            rec = self.routed.pop(net, None)
+            if not rec:
+                continue
+            for key in self._bucket_keys(rec["segs"], rec["vias"]):
+                self.buckets.get(key, set()).discard(net)
+            for _, a, b in rec["segs"]:
+                for i, j in (a, b):
+                    box = (i, j, i, j) if box is None else (min(box[0], i), min(box[1], j), max(box[2], i),
+                                                            max(box[3], j))
+            for i, j in rec["vias"]:
+                box = (i, j, i, j) if box is None else (min(box[0], i), min(box[1], j), max(box[2], i), max(box[3], j))
+        if box is None:
+            return
+        pad = int(math.ceil((REACH + 1.0) / STEP))
+        i0, j0, i1, j1 = box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad
+        self.core.g_clear(self.g, 1, i0, j0, i1, j1)
+        # re-add every routed item near the cleared box (they write only where they reach)
+        x0, y0, x1, y1 = i0 * STEP - 2, j0 * STEP - 2, i1 * STEP + 2, j1 * STEP + 2
+        near = set()
+        for bx in range(int(x0 // 4), int(x1 // 4) + 1):
+            for by in range(int(y0 // 4), int(y1 // 4) + 1):
+                near |= self.buckets.get((bx, by), set())
+        for net in sorted(near):
+            rec = self.routed[net]
+            segs = [s for s in rec["segs"] if self._seg_near(s, x0, y0, x1, y1)]
+            vias = [v for v in rec["vias"] if x0 <= v[0] * STEP <= x1 and y0 <= v[1] * STEP <= y1]
+            self._add_routed_field(net, segs, vias)
+
+    def _seg_near(self, s, x0, y0, x1, y1):
+        (xa, ya), (xb, yb) = self.xy(*s[1]), self.xy(*s[2])
+        return not (max(xa, xb) < x0 or min(xa, xb) > x1 or max(ya, yb) < y0 or min(ya, yb) > y1)
+
+    # ---- nets ----------------------------------------------------------------------------------------------------
+    def pad_cells(self, pad_index):
+        cache = self.__dict__.setdefault("_pad_cells", {})
+        if pad_index not in cache:
+            _, _, polys = self.pads[pad_index]
+            cells = []
+            for k, ps in sorted(polys.items()):
+                for pts in ps:
+                    cells += self.cells_in(k, pts)
+            if not cells:                          # a pad too small for a grid point inside: its nearest
+                pad = self.pads[pad_index][0]
+                p = pad.GetPosition()
+                i, j = self.ij(_mm(p.x), _mm(p.y))
+                cells = [(k, i, j) for k in sorted(polys)]
+            cache[pad_index] = cells
+        return cache[pad_index]
+
+    def search(self, net, sources, goals, aims, span, window, cap, rip=0.0, hist=0.0, bend=BEND_COST,
+               layers=None, weight=None):
+        """A* from `sources` to `goals` (cells), aiming at `aims` (i, j), in the box round `span` (i, j) points
+        plus `window` mm.  Returns (length or error code, expansions, path or None)."""
+        rt, rv = self.reqs(net)
+        xs = [a[0] for a in span]
+        ys = [a[1] for a in span]
+        m = int(window / STEP)
+        x0, y0, x1, y1 = min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m
+        src = _iarr([v for c in sources for v in c])
+        gl = _iarr([v for c in goals for v in c])
+        hp = _iarr([v for a in aims for v in a])
+        run = MIN_RUN_NETS.get(net, MIN_RUN)
+        kmin_o = int(math.ceil(run / STEP - 1e-9))
+        kmin_d = int(math.ceil(run / (STEP * math.sqrt(2)) - 1e-9))
+        lmask = (1 << len(ROUTE_LAYERS)) - 1 if layers is None else layers
+        w = self.rule(net)[0]
+        ch_o = int(math.ceil((w + 0.01) / STEP)) if COMPACT_MITRE else 0
+        ch_d = int(math.ceil((w + 0.01) / (STEP * math.sqrt(2)))) if COMPACT_MITRE else 0
+        prm = _darr([bend, VIA_COST, weight or HEURISTIC_WEIGHT, rip, hist, cap, kmin_o, kmin_d, lmask, AGAINST_GRAIN,
+                     *LAYER_AXIS, ch_o, ch_d, *margins_um()])
+        outmax = 200_000
+        out = (ctypes.c_int * (3 * outmax))()
+        stats = (ctypes.c_int * 2)()
+        own = self.own_vias(net)
+        ov = _iarr([v for p in own for v in p])
+        ovr = int(math.ceil((self.via_drill + self.hole_to_hole + VIA_MARGIN) / STEP))
+        n = self.core.g_search(self.g, self.net_id(net), rt, rv, x0, y0, x1, y1, src, len(sources), gl,
+                               len(goals), hp, len(aims), prm, out, outmax, stats, ov, len(own), ovr,
+                               self.excess_um(net))
+        if n < 0:
+            return n, stats[0], None
+        return n, stats[0], [(out[3 * q], out[3 * q + 1], out[3 * q + 2]) for q in range(n)]
+
+
+def margins_um():
+    return [int(round(m * 1000)) for m in MARGIN_FIXED + MARGIN_ROUTED]
+
+
+def path_to_copper(path, existing=()):
+    """Grid path [(layer, i, j)] -> segments [(layer, (i, j), (i, j))] merged per straight run, vias [(i, j)];
+    no new via where the net has one already (`existing`)."""
+    existing = set(existing)
+    segs, vias = [], []
+    run = [path[0]]
+
+    def flush():
+        if len(run) > 1:
+            segs.append((run[0][0], run[0][1:], run[-1][1:]))
+
+    def direction(a, b):
+        di, dj = b[1] - a[1], b[2] - a[2]
+        n = max(abs(di), abs(dj))
+        return (di // n, dj // n) if n else (0, 0)
+
+    for c in path[1:]:
+        p = run[-1]
+        if c[0] != p[0]:
+            if tuple(c[1:]) not in existing and tuple(c[1:]) not in vias:
+                vias.append(tuple(c[1:]))
+            flush()
+            run = [c]
+            continue
+        if len(run) >= 2 and direction(run[-2], p) != direction(p, c):
+            flush()
+            run = [p]
+        run.append(c)
+    flush()
+    return segs, vias
+
+
+# ---- nets and connections ------------------------------------------------------------------------------------------
+
+class NetPlan:
+    """A net's clusters of copper already joined (pads, and the fan-out vias and pours on them)."""
+
+    def __init__(self, router, net, pad_indices):
+        self.net = net
+        b = router.b
+        conn = b.GetConnectivity()
+        index_of = {router.pads[k][0].m_Uuid.AsString(): k for k in pad_indices}
+        parent = {k: k for k in pad_indices}
+
+        def find(k):
+            while parent[k] != k:
+                parent[k] = parent[parent[k]]
+                k = parent[k]
+            return k
+        extra = {k: {"vias": [], "zones": []} for k in pad_indices}
+        via_xy = set(router.fixed_vias.get(net, []))
+        for k in pad_indices:
+            pad = router.pads[k][0]
+            for item in conn.GetConnectedItems(pad):
+                uid = item.m_Uuid.AsString()
+                if uid in index_of:
+                    a, c = find(k), find(index_of[uid])
+                    if a != c:
+                        parent[max(a, c)] = min(a, c)
+                elif item.Type() == pcbnew.PCB_VIA_T:
+                    p = item.GetPosition()
+                    xy = (_mm(p.x), _mm(p.y))
+                    if xy in via_xy:
+                        extra[k]["vias"].append(xy)
+                elif item.Type() == pcbnew.PCB_ZONE_T:
+                    for lid in item.GetLayerSet().CuStack():
+                        li = router.lindex.get(lid)
+                        if li is not None:
+                            for pts in poly_points(item.Outline()):
+                                extra[k]["zones"].append((li, pts))
+        groups = {}
+        for k in sorted(pad_indices):
+            groups.setdefault(find(k), []).append(k)
+        self.clusters = []
+        for root in sorted(groups):
+            members = groups[root]
+            vias = sorted({v for k in members for v in extra[k]["vias"]})
+            # sorted: GetConnectedItems gives no order guarantee, and the cell order feeds the search's tie-break
+            zones = sorted({(li, tuple(map(tuple, pts))) for k in members for li, pts in extra[k]["zones"]})
+            self.clusters.append({"pads": members, "vias": vias, "zones": zones})
+
+
+def cluster_cells(router, cl):
+    cells = []
+    for k in cl["pads"]:
+        cells += router.pad_cells(k)
+    for x, y in cl["vias"]:
+        i, j = router.ij(x, y)
+        cells += [(k, i, j) for k in range(len(ROUTE_LAYERS))]
+    seen = set()
+    for li, pts in cl["zones"]:
+        key = (li, tuple(pts))
+        if key not in seen:
+            seen.add(key)
+            cells += router.cells_in(li, pts)
+    return cells
+
+
+def cluster_aims(router, cl):
+    out = []
+    for k in cl["pads"]:
+        p = router.pads[k][0].GetPosition()
+        out.append(router.ij(_mm(p.x), _mm(p.y)))
+    for x, y in cl["vias"]:
+        out.append(router.ij(x, y))
+    return sorted(set(out))
+
+
+def route_net(router, plan, rip=0.0, hist=0.0, log=None, windows=None, reverse=True):
+    """Connect the clusters of `plan`, nearest first (Prim).  Adds the copper to the router.
+    Returns {"made": connections made, "failed": [cluster indices not joined], "expansions": n,
+    "paths": [grid paths]}."""
+    net = plan.net
+    clusters = plan.clusters
+    if len(clusters) < 2:
+        return {"made": 0, "failed": [], "expansions": 0, "paths": []}
+    tree_cells = list(cluster_cells(router, clusters[0]))
+    tree_pts = list(cluster_aims(router, clusters[0]))
+    rest = list(range(1, len(clusters)))
+    made, failed, expansions, paths = 0, [], 0, []
+    stuck = []
+    while rest:
+        # nearest remaining cluster to the tree (ties: lowest index)
+        def dist(ci):
+            aims = cluster_aims(router, clusters[ci])
+            return min(max(abs(a[0] - t[0]), abs(a[1] - t[1])) for a in aims for t in tree_pts)
+        ci = min(rest, key=lambda c: (dist(c), c))
+        rest.remove(ci)
+        cl = clusters[ci]
+        goals = cluster_cells(router, cl)
+        aims = cluster_aims(router, cl)
+        near = min(tree_pts, key=lambda t: (min(max(abs(a[0] - t[0]), abs(a[1] - t[1])) for a in aims), t))
+        span = aims + [near]
+        path = None
+        for window, cap in (windows or (RIP_WINDOWS if rip else WINDOWS)):
+            n, exp, path = router.search(net, tree_cells, goals, aims, span, window, cap, rip=rip, hist=hist,
+                                         weight=RIP_HEURISTIC_WEIGHT if rip else None)
+            expansions += exp
+            if path is not None:
+                break
+        if path is None and reverse:
+            # the other way round: out of the target (a pad boxed in by its neighbours is easy to leave and
+            # hard to enter, since the search must arrive already straight), to any point of the tree
+            near_tree = sorted(set(tree_pts), key=lambda t: (min(max(abs(a[0] - t[0]), abs(a[1] - t[1]))
+                                                                 for a in aims), t))[:32]
+            for window, cap in (windows or (RIP_WINDOWS if rip else WINDOWS)):
+                n, exp, path = router.search(net, goals, tree_cells, near_tree, aims + near_tree[:1], window, cap,
+                                             rip=rip, hist=hist, weight=RIP_HEURISTIC_WEIGHT if rip else None)
+                expansions += exp
+                if path is not None:
+                    break
+        if path is None:
+            failed.append(ci)
+            continue
+        segs, vias = path_to_copper(path, router.own_vias(net))
+        paths.append(path)
+        router.add_routed(net, segs, vias)
+        for k, a, b in segs:
+            tree_cells += router._seg_cells(k, a, b)
+            tree_pts += [a, b]
+        for i, j in vias:
+            tree_cells += [(k, i, j) for k in range(len(ROUTE_LAYERS))]
+        tree_cells += goals
+        tree_pts += aims
+        made += 1
+        if failed and not rest:
+            # the tree grew: try the failed clusters once more
+            rest, failed = failed, []
+            stuck.append(len(rest))
+            if len(stuck) > 1 and stuck[-1] >= stuck[-2]:
+                failed, rest = rest, []
+    return {"made": made, "failed": failed, "expansions": expansions, "paths": paths}
+
+
+def write_copper(router, board, nets=None, locked=False, source=None):
+    """Add the routed copper (of `nets`, default all) to the board as tracks and vias at class width.
+    `source`: {net: copper} to write instead of router.routed (the frozen stages)."""
+    source = router.routed if source is None else source
+    for net in sorted(source if nets is None else nets):
+        rec = source.get(net)
+        if not rec:
+            continue
+        ni = board.GetNetsByName()[net]
+        w = router.rule(net)[0]
+        for k, a, b in rec["segs"]:
+            t = pcbnew.PCB_TRACK(board)
+            t.SetStart(pcbnew.VECTOR2I(*[int(round(v * STEP * 1e6)) for v in a]))
+            t.SetEnd(pcbnew.VECTOR2I(*[int(round(v * STEP * 1e6)) for v in b]))
+            t.SetWidth(int(round(w * 1e6)))
+            t.SetLayer(router.layer_ids[k])
+            t.SetNet(ni)
+            t.SetLocked(locked)
+            board.Add(t)
+        for i, j in rec["vias"]:
+            v = pcbnew.PCB_VIA(board)
+            v.SetPosition(pcbnew.VECTOR2I(int(round(i * STEP * 1e6)), int(round(j * STEP * 1e6))))
+            v.SetWidth(int(round(router.via_d * 1e6)))
+            v.SetDrill(int(round(router.via_drill * 1e6)))
+            v.SetNet(ni)
+            v.SetLocked(locked)
+            board.Add(v)
+
+
+# ---- conflicts, freezing, rip-up -------------------------------------------------------------------------------------
+
+def _pt_seg(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    L = dx * dx + dy * dy
+    t = 0.0 if L == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L))
+    return math.hypot(px - ax - t * dx, py - ay - t * dy)
+
+
+def _seg_seg(a, b, c, d):
+    def orient(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    if orient(a, b, c) * orient(a, b, d) < 0 and orient(c, d, a) * orient(c, d, b) < 0:
+        return 0.0
+    return min(_pt_seg(*a, *c, *d), _pt_seg(*b, *c, *d), _pt_seg(*c, *a, *b), _pt_seg(*d, *a, *b))
+
+
+def conflicts(router, net, segs, vias):
+    """Other routed nets the copper (segs, vias) of `net` comes closer to than their clearance."""
+    w, clr = router.rule(net)
+    vr = router.via_d / 2
+    mine = [(k, router.xy(*a), router.xy(*b), w / 2) for k, a, b in segs]
+    mine += [(None, router.xy(*v), router.xy(*v), vr) for v in vias]
+    near = set()
+    for key in router._bucket_keys(segs, vias):
+        near |= router.buckets.get(key, set())
+    near.discard(net)
+    out = set()
+    for other in sorted(near):
+        if other in out:
+            continue
+        ow, oc = router.rule(other)
+        rec = router.routed[other]
+        theirs = [(k, router.xy(*a), router.xy(*b), ow / 2) for k, a, b in rec["segs"]]
+        theirs += [(None, router.xy(*v), router.xy(*v), vr) for v in rec["vias"]]
+        gap = max(clr, oc) - 0.001
+        hit = False
+        for k1, a, b, r1 in mine:
+            for k2, c, d, r2 in theirs:
+                if k1 is not None and k2 is not None and k1 != k2:
+                    continue
+                if (max(a[0], b[0]) + r1 + r2 + gap < min(c[0], d[0]) or min(a[0], b[0]) - r1 - r2 - gap
+                        > max(c[0], d[0]) or max(a[1], b[1]) + r1 + r2 + gap < min(c[1], d[1])
+                        or min(a[1], b[1]) - r1 - r2 - gap > max(c[1], d[1])):
+                    continue
+                if _seg_seg(a, b, c, d) < r1 + r2 + gap:
+                    hit = True
+                    break
+            if hit:
+                break
+        if hit:
+            out.add(other)
+    return out
+
+
+def freeze(router, nets):
+    """Move the routed copper of `nets` into the FIXED field: later stages route round it and never rip it."""
+    frozen = router.__dict__.setdefault("frozen", {})
+    for net in sorted(nets):
+        rec = router.routed.get(net)
+        if not rec:
+            continue
+        router.rip([net])
+        frozen[net] = rec
+        c, g = router.core, router.g
+        w, nid, extra = router.rule(net)[0], router.net_id(net), router.extra(net)
+        for k, a, b in rec["segs"]:
+            (xa, ya), (xb, yb) = router.xy(*a), router.xy(*b)
+            c.g_add_capsule(g, 0, 1 << k, xa, ya, xb, yb, w / 2, extra, nid, REACH)
+        for i, j in rec["vias"]:
+            x, y = router.xy(i, j)
+            c.g_add_capsule(g, 0, (1 << len(ROUTE_LAYERS)) - 1, x, y, x, y, router.via_d / 2, extra, nid, REACH)
+            c.g_novia_capsule(g, x, y, x, y, router.via_drill + router.hole_to_hole + VIA_MARGIN)
+
+
+RIP_COST = 0.4                 # mm-equivalent per grid point crossed of another net's routed copper
+RIP_RISE = 0.4                 # added to a net's own rip cost each time it is ripped
+RIP_SETTLE = 6                 # a net ripped this often settles: no longer rippable (the queue must drain)
+HIST_STEP = 50                 # um added to the history of each contested grid point per conflict
+HIST_CAP = 400                 # um: history never makes a point cost more than 0.4 mm extra (the search stays focused)
+HIST_WEIGHT = 0.001            # mm of cost per um of history
+RIP_RETRY = ((60.0, 60_000_000),)   # a net that misses in rip-up gets one wide search (no history) before it fails
+
+
+def ripup(router, plans, order, queue, max_reroutes, log=print):
+    """Re-route the nets in `queue` allowing them through other nets' routed copper (at RIP_COST per point plus
+    the history there); rip the nets they cross and queue those in turn (PathFinder-like, FIFO, deterministic).
+    Contested points gather history, so a net that keeps losing goes round.  Stops when the queue is empty or after
+    `max_reroutes`.  Returns {"reroutes", "left": nets still failing, "queue": nets not reached}."""
+    rank = {n: k for k, n in enumerate(order)}
+    queue = list(dict.fromkeys(queue))
+    reroutes, left = 0, {}
+    ripped = router.__dict__.setdefault("ripped", {})
+    t_start = time.time()
+    while queue and reroutes < max_reroutes:
+        net = queue.pop(0)
+        reroutes += 1
+        router.rip([net])
+        res = route_net(router, plans[net], rip=RIP_COST, hist=HIST_WEIGHT)
+        if res["failed"]:
+            router.rip([net])
+            res = route_net(router, plans[net], rip=RIP_COST, windows=RIP_RETRY)
+        rec = router.routed.get(net, {"segs": [], "vias": []})
+        crossed = conflicts(router, net, rec["segs"], rec["vias"])
+        if crossed:
+            rt, _ = router.reqs(net)
+            nid = router.net_id(net)
+            for path in res["paths"]:
+                for k, i, j in path:
+                    if router.core.g_seen(router.g, 1, nid, k, i, j) < rt:
+                        router.core.g_hist_add(router.g, k, i, j, HIST_STEP, HIST_CAP)
+            router.rip(crossed)
+            for n in sorted(crossed):
+                ripped[n] = ripped.get(n, 0) + 1
+                router.core.g_set_ripcost(router.g, router.net_id(n), RIP_COST + RIP_RISE * ripped[n]
+                                          if ripped[n] < RIP_SETTLE else 1e4)
+            for n in sorted(crossed, key=lambda n: rank.get(n, 1 << 30)):
+                if n not in queue:
+                    queue.append(n)
+        if res["failed"]:
+            left[net] = len(res["failed"])
+        else:
+            left.pop(net, None)
+        if reroutes % 50 == 0:
+            log(f"rip-up {reroutes}: queue {len(queue)}, failing {sum(left.values())}, "
+                f"{time.time() - t_start:.0f} s")
+    # nets still queued were ripped and not yet re-routed: route them cleanly where they fit
+    for net in list(queue):
+        res = route_net(router, plans[net])
+        if res["failed"]:
+            left[net] = len(res["failed"])
+    return {"reroutes": reroutes, "left": left, "queue": queue}
+
+
+# ---- straightening (anti-jag) ----------------------------------------------------------------------------------------
+# After insanemembrane tools/build/straighten.py (the owner's A600 hand edits, 2026-11-23): cut each net's copper into
+# chains between fixed points (pads, vias, T joints, junctions of 3 or more pieces); along a chain, replace the longest
+# window that can become one straight run or a single 45-degree bend, close to the original (Hausdorff MAX_DEV) and
+# clear of every other net (the clearance fields); of the two bend orders the one nearer the original wins, so a long
+# 45-degree run is kept and extended.  Here every replacement must also keep the router's shape rules: 45-degree
+# turns only, and at least MIN_RUN between two turns.
+
+MAX_DEV = 0.6
+DIR8 = {(1, 0): 0, (1, 1): 1, (0, 1): 2, (-1, 1): 3, (-1, 0): 4, (-1, -1): 5, (0, -1): 6, (1, -1): 7}
+
+
+def _dir(a, b):
+    di, dj = b[0] - a[0], b[1] - a[1]
+    n = max(abs(di), abs(dj))
+    if n == 0 or (di and dj and abs(di) != abs(dj)):
+        return None
+    return DIR8[(di // n, dj // n)]
+
+
+def _len(a, b):
+    return math.hypot(b[0] - a[0], b[1] - a[1]) * STEP
+
+
+def shape_ok(pts, chamfer=None, min_run=None):
+    """45-degree segments and turns; between two turns at least MIN_RUN, or, between two turns the same way (a
+    mitred 90), at least `chamfer` mm when given (the compact mitre).  Ends are free."""
+    dirs = []
+    for a, b in zip(pts, pts[1:]):
+        d = _dir(a, b)
+        if d is None:
+            return False
+        dirs.append(d)
+    turns = []
+    for k in range(len(dirs) - 1):
+        t = (dirs[k + 1] - dirs[k]) % 8
+        if t in (2, 3, 4, 5, 6):
+            return False
+        turns.append(0 if t == 0 else (1 if t == 1 else -1))
+    for k in range(1, len(dirs) - 1):
+        if turns[k - 1] and turns[k]:
+            need = chamfer if (chamfer is not None and turns[k - 1] == turns[k]) else (min_run or MIN_RUN)
+            if _len(pts[k], pts[k + 1]) < need - 1e-9:
+                return False
+    return True
+
+
+def _simplify(pts):
+    out = [pts[0]]
+    for p in pts[1:]:
+        if p == out[-1]:
+            continue
+        if len(out) >= 2 and _dir(out[-2], out[-1]) == _dir(out[-1], p):
+            out[-1] = p
+        else:
+            out.append(p)
+    return out
+
+
+def _samples(pts, step=2):
+    out = []
+    for a, b in zip(pts, pts[1:]):
+        n = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
+        for m in range(0, n, step):
+            out.append((a[0] + (b[0] - a[0]) * m / n, a[1] + (b[1] - a[1]) * m / n))
+    out.append(pts[-1])
+    return out
+
+
+def _hausdorff(p, q):
+    sp, sq = _samples(p), _samples(q)
+
+    def one(a, b):
+        return max(min(math.hypot(x - u, y - v) for u, v in b) for x, y in a)
+    return max(one(sp, sq), one(sq, sp)) * STEP
+
+
+def _octi(a, b):
+    di, dj = b[0] - a[0], b[1] - a[1]
+    if di == 0 or dj == 0 or abs(di) == abs(dj):
+        return [[a, b]]
+    m = min(abs(di), abs(dj))
+    diag = (m if di > 0 else -m, m if dj > 0 else -m)
+    orth = (di - diag[0], dj - diag[1])
+    return [[a, (a[0] + orth[0], a[1] + orth[1]), b], [a, (a[0] + diag[0], a[1] + diag[1]), b]]
+
+
+def net_chains(router, net, segs, vias):
+    """Chains [(layer, [(i, j), ...], end pad cells or None)] of a net's routed segments, between fixed points.
+    A chain with one end in a pad is turned so that end is last; its pad's grid points on the layer come with it."""
+    pad_of = {}
+    for k_pad, (_, n, _) in enumerate(router.pads):
+        if n == net:
+            for c in router.pad_cells(k_pad):
+                pad_of.setdefault(c, k_pad)
+    via_ij = set(vias) | {router.ij(x, y) for x, y in router.fixed_vias.get(net, [])}
+    ends = {}
+    for idx, (k, a, b) in enumerate(segs):
+        ends.setdefault((k, a), []).append(idx)
+        ends.setdefault((k, b), []).append(idx)
+    on_line = set()
+    for (k, p), lst in ends.items():
+        for idx, (k2, a, b) in enumerate(segs):
+            if k2 != k or idx in lst:
+                continue
+            d1, d2 = _dir(a, p), _dir(p, b)
+            if d1 is not None and d1 == d2:
+                on_line.add((k, p))
+                break
+
+    def fixed(k, p):
+        return (len(ends[(k, p)]) != 2 or p in via_ij or (k, p[0], p[1]) in pad_of or (k, p) in on_line)
+
+    def pad_end(k, p):
+        """The pad's grid points on layer k if p is a chain end in a pad only (not a via or a joint)."""
+        kp = pad_of.get((k, p[0], p[1]))
+        if kp is None or p in via_ij or len(ends[(k, p)]) != 1 or (k, p) in on_line:
+            return None
+        return {(i, j) for kk, i, j in router.pad_cells(kp) if kk == k}
+    used, chains = set(), []
+    order = sorted(range(len(segs)), key=lambda x: segs[x])
+    for start_idx in order:
+        if start_idx in used:
+            continue
+        k, a, b = segs[start_idx]
+        if not (fixed(k, a) or fixed(k, b)):
+            continue
+        p0 = a if fixed(k, a) else b
+        pts, cur, idx = [p0], p0, start_idx
+        while True:
+            used.add(idx)
+            _, s_, e = segs[idx]
+            nxt = e if s_ == cur else s_
+            pts.append(nxt)
+            cur = nxt
+            if fixed(k, cur):
+                break
+            cand = [x for x in ends[(k, cur)] if x not in used]
+            if not cand:
+                break
+            idx = cand[0]
+        last, first = pad_end(k, pts[-1]), pad_end(k, pts[0])
+        if first is not None and last is None:
+            pts, last = pts[::-1], first
+        chains.append((k, pts, last))
+    for idx in order:                      # loops without a fixed point: left alone
+        if idx not in used:
+            k, a, b = segs[idx]
+            chains.append((k, [a, b], None))
+            used.add(idx)
+    return chains
+
+
+def _ray_into(a, cells, reach=200):
+    """For each of the 8 directions from `a`, the first grid point in `cells` along it (within `reach` steps)."""
+    out = []
+    for di, dj in DIR8:
+        for m in range(1, reach):
+            q = (a[0] + di * m, a[1] + dj * m)
+            if q in cells:
+                out.append(q)
+                break
+    return out
+
+
+def _tee_points(segs):
+    """(layer, (i, j)) of segment ends lying inside another segment of the net on the same layer (T joints)."""
+    out = set()
+    by_layer = {}
+    for k, a, b in segs:
+        by_layer.setdefault(k, []).append((a, b))
+    for k, lst in by_layer.items():
+        ends = {p for a, b in lst for p in (a, b)}
+        for p in ends:
+            for a, b in lst:
+                if p in (a, b):
+                    continue
+                d1, d2 = _dir(a, p), _dir(p, b)
+                if d1 is not None and d1 == d2:
+                    out.add((k, p))
+                    break
+    return out
+
+
+def _window_cells(P, i, j):
+    """Grid points strictly inside the polyline P[i..j]."""
+    cells = set()
+    for a, b in zip(P[i:j], P[i + 1:j + 1]):
+        n = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
+        for m in range(n + 1):
+            cells.add((a[0] + (b[0] - a[0]) * m // n, a[1] + (b[1] - a[1]) * m // n))
+    cells.discard(P[i])
+    cells.discard(P[j])
+    return cells
+
+
+def straighten_chain(router, net, k, pts, end_cells=None, tees=frozenset()):
+    """`end_cells`: the grid points of the pad the chain's last point is in; the last window may then end on any
+    of them (a straight run on into the pad instead of a bend at its edge).  `tees`: points where another branch
+    joins this chain's copper (T joints); a window over one is never moved, or that branch would be cut off."""
+    rt, _ = router.reqs(net)
+    nid = router.net_id(net)
+    chamfer = router.rule(net)[0] + 0.01 if COMPACT_MITRE else None
+    P = _simplify(pts)
+    i, res = 0, [P[0]]
+    while i < len(P) - 1:
+        done = False
+        for j in range(len(P) - 1, i + 1, -1):
+            if tees and _window_cells(P, i, j) & tees:
+                continue
+            best = None
+            cands = _octi(P[i], P[j])
+            if j == len(P) - 1 and end_cells:
+                cands += [[P[i], q] for q in _ray_into(P[i], end_cells) if q != P[j]]
+            for path in cands:
+                if len(path) >= j - i + 1:
+                    continue
+                if any(p == q for p, q in zip(path, path[1:])):
+                    continue
+                trial = _simplify(res[:-1] + path + P[j + 1:])
+                if not shape_ok(trial, chamfer, MIN_RUN_NETS.get(net, MIN_RUN)):
+                    continue
+                dev = _hausdorff(path, P[i:j + 1])
+                if dev > MAX_DEV:
+                    continue
+                if not all(router.core.g_seg_free(router.g, nid, rt, *margins_um(), router.excess_um(net), k, a[0], a[1],
+                                                  b[0], b[1]) == 1
+                           for a, b in zip(path, path[1:])):
+                    continue
+                rank = (len(path), dev)
+                if best is None or rank < best[0]:
+                    best = (rank, path)
+            if best:
+                res += best[1][1:]
+                i = j
+                done = True
+                break
+        if not done:
+            res.append(P[i + 1])
+            i += 1
+    return _simplify(res)
+
+
+def straighten(router, nets=None):
+    """Straighten every routed net (or `nets`); returns {net: (segments before, after)} for the nets changed."""
+    changed = {}
+    for net in sorted(router.routed if nets is None else nets):
+        rec = router.routed.get(net)
+        if not rec:
+            continue
+        new = []
+        tees = _tee_points(rec["segs"])
+        for k, pts, end_cells in net_chains(router, net, rec["segs"], rec["vias"]):
+            layer_tees = {p for kk, p in tees if kk == k}
+            out = straighten_chain(router, net, k, pts, end_cells, layer_tees) if len(pts) > 2 else pts
+            new += [(k, min(a, b), max(a, b)) for a, b in zip(out, out[1:])]
+        if sorted(new) != sorted((k, min(a, b), max(a, b)) for k, a, b in rec["segs"]):
+            changed[net] = (len(rec["segs"]), len(new))
+            vias = list(rec["vias"])
+            router.rip([net])
+            router.add_routed(net, new, vias)
+    return changed
+
+
+def geometry_records(router, nets=None):
+    """The routed copper as trackgeom track and via records (mm); an end is in a pad when it is one of the pad's
+    grid points (where the router starts and ends tracks)."""
+    in_pad = set()
+    for k in range(len(router.pads)):
+        if nets is None or router.pads[k][1] in nets:
+            in_pad.update((router.pads[k][1],) + c for c in router.pad_cells(k))
+    tracks, vias = [], []
+    for net in sorted(router.routed if nets is None else nets):
+        rec = router.routed.get(net)
+        if not rec:
+            continue
+        w = router.rule(net)[0]
+        for k, a, b in rec["segs"]:
+            tracks.append({"start": list(router.xy(*a)), "end": list(router.xy(*b)), "width": w, "net": net,
+                           "layer": ROUTE_LAYERS[k], "start_in_pad": (net, k) + tuple(a) in in_pad,
+                           "end_in_pad": (net, k) + tuple(b) in in_pad})
+        for i, j in rec["vias"]:
+            vias.append({"pos": list(router.xy(i, j)), "net": net, "d": router.via_d})
+        for x, y in router.fixed_vias.get(net, []):
+            vias.append({"pos": [x, y], "net": net, "d": router.via_d})
+    return tracks, vias
+
+
+def load_copper(rec):
+    """(segs, vias) from a JSON copy of a router.routed entry."""
+    return ([(k, tuple(a), tuple(b)) for k, a, b in rec["segs"]], [tuple(v) for v in rec["vias"]])
+
+
+# ---- negotiated congestion (PathFinder) --------------------------------------------------------------------------
+# McMurchie and Ebeling's PathFinder, as the classic answer to the rip-up cycling ralice's LAYOUT_NOTES describe:
+# while negotiating, routes may overlap other nets' routed copper (never fixed copper).  Each iteration re-routes
+# every net in conflict, from scratch, with a present cost per grid point of others' copper that rises every
+# iteration and a history cost on the points that stayed contested; nets give way where they have alternatives.
+# Overlaps left after the last iteration are settled by priority: the later net in routing order is ripped and
+# routed cleanly if it can be, else it is left unconnected.
+
+PRES_START = 0.6               # mm per grid point through another net's copper, first iteration (0.2: d9, 475 nets piled up)
+PRES_GROWTH = 1.5
+PRES_MAX = 3.0
+NEG_PLATEAU = 0                # > 0: stop negotiating after this many rounds in a row without a new low in nets in
+NEG_PLATEAU_GAIN = 0.02        # conflict by at least this share (d36: rounds 13-24 gained little; 0: off)
+PROGRESS_EVERY = 50           # nets between progress lines in long loops
+NEG_HIST_STEP = 40             # um of history per contested grid point per iteration
+NEG_ITERATIONS = 25
+KEEP_COMPLETE = False          # a re-route in negotiation that joins fewer of a net's pads than its old copper did is
+                               # undone (the old copper stays, conflicts and all, for the settling to resolve)
+# Part 8 also tried negotiation memory after Freerouting (a detour-scaled rip cost, MazeRipupResolver; pairs of nets
+# kept apart after repeated conflicts, RipupMemory) and the layer-direction cost (AGAINST_GRAIN 0.5).  Smoke tests
+# (failing after 4 rounds, A band / A corridor; base 23 / 38): detour 32 / 33, memory 26 / 35, grain 76 / 35.  No
+# gain in both areas, so that code is gone (docs/routing-report.md, part 6).
+
+
+def _contested(router, net):
+    """Grid points of `net`'s copper that overlap another net's routed copper (clearance included; the routed
+    margins by segment direction, as the search)."""
+    rt, rv = router.reqs(net)
+    ea = router.excess_um(net)
+    mo, md = (int(round(m * 1000)) for m in MARGIN_ROUTED)
+    nid = router.net_id(net)
+    rec = router.routed.get(net, {"segs": [], "vias": []})
+
+    def short(c, need):         # the larger clearance of the two classes, as the search
+        return (router.core.g_seen(router.g, 1, nid, *c) < need
+                or (ea and router.core.g_seen(router.g, 3, nid, *c) < need + ea))
+    out = []
+    for k, a, b in rec["segs"]:
+        need = rt + (md if a[0] != b[0] and a[1] != b[1] else mo)
+        for c in router._seg_cells(k, a, b):
+            if short(c, need):
+                out.append(c)
+    for i, j in rec["vias"]:
+        for k in range(len(ROUTE_LAYERS)):
+            if short((k, i, j), rv):
+                out.append((k, i, j))
+    return out
+
+
+def plateaued(counts, rounds, gain):
+    """True when none of the last `rounds` counts set a new low at least `gain` (a share) below the best before."""
+    if len(counts) <= rounds:
+        return False
+    best = min(counts[:-rounds])
+    return min(counts[-rounds:]) > best * (1 - gain)
+
+
+def negotiate(router, plans, order, start, iterations=None, log=print, start_failed=None):
+    """Route the nets in `start` (failed cleanly) by negotiated congestion; returns {"iterations", "left",
+    "history": [(iteration, nets in conflict, connections failing)]}.  `start_failed`: {net: connections its
+    copper leaves unmade} for the nets in `start` (KEEP_COMPLETE needs it; a start net without it is never kept)."""
+    unknown = set(start) - set(start_failed or {})
+    rank = {n: k for k, n in enumerate(order)}
+    iterations = NEG_ITERATIONS if iterations is None else iterations
+    failing = {n: k for n, k in (start_failed or {}).items() if k}
+    t0 = time.time()
+    pres = PRES_START
+    work = sorted(set(start), key=lambda n: rank.get(n, 1 << 30))
+    hist_rows = []
+    conflicted = set()
+    for it in range(iterations):
+        for done_nets, net in enumerate(work, 1):
+            if done_nets % PROGRESS_EVERY == 0:
+                log(f"negotiate {it}: {done_nets} of {len(work)} re-routed, {time.time() - t0:.0f} s")
+            old = router.routed.get(net)
+            old = {"segs": list(old["segs"]), "vias": list(old["vias"])} if old else None
+            old_failed = failing.get(net, 0)
+            if net in unknown:
+                old, old_failed = None, 0
+                unknown.discard(net)
+            router.rip([net])
+            # a clean route first (it creates no conflict), except in the first iteration, where every net just
+            # failed one
+            res = route_net(router, plans[net], windows=CLEAN_TRY, reverse=False) if it else {"failed": [None]}
+            if res["failed"]:
+                router.rip([net])
+                res = route_net(router, plans[net], rip=pres, hist=HIST_WEIGHT)
+            if res["failed"]:
+                router.rip([net])
+                res = route_net(router, plans[net], rip=pres, windows=RIP_RETRY)
+            if KEEP_COMPLETE and old is not None and len(res["failed"]) > old_failed:
+                router.rip([net])
+                router.add_routed(net, old["segs"], old["vias"])
+                res = {"failed": [None] * old_failed}
+            if res["failed"]:
+                failing[net] = len(res["failed"])
+            else:
+                failing.pop(net, None)
+        # who is in conflict now: the re-routed nets and every net they touch
+        touched = set(work)
+        for net in work:
+            rec = router.routed.get(net)
+            if rec:
+                touched |= conflicts(router, net, rec["segs"], rec["vias"])
+        conflicted = set()
+        for net in sorted(touched):
+            points = _contested(router, net)
+            if points:
+                conflicted.add(net)
+                for c in points:
+                    router.core.g_hist_add(router.g, *c, NEG_HIST_STEP, HIST_CAP)
+        hist_rows.append((it, len(conflicted), sum(failing.values())))
+        log(f"negotiate {it}: {len(work)} re-routed, {len(conflicted)} nets in conflict, "
+            f"{sum(failing.values())} connections failing, pres {pres:.2f}, {time.time() - t0:.0f} s")
+        if not conflicted and not failing:
+            break
+        if NEG_PLATEAU and plateaued([row[1] for row in hist_rows], NEG_PLATEAU, NEG_PLATEAU_GAIN):
+            log(f"negotiate: plateau after {len(hist_rows)} rounds, settling")
+            break
+        work = sorted(conflicted | set(failing), key=lambda n: rank.get(n, 1 << 30))
+        pres = min(PRES_MAX, pres * PRES_GROWTH)
+    # settle what is still contested: the later net (routing order) gives way
+    for net in sorted(conflicted, key=lambda n: -rank.get(n, 1 << 30)):
+        if net not in router.routed or not _contested(router, net):
+            continue
+        router.rip([net])
+        res = route_net(router, plans[net])
+        if res["failed"]:
+            failing[net] = len(res["failed"])
+    return {"iterations": len(hist_rows), "left": failing, "history": hist_rows}
+
+
+# ---- part 8: last-mile rip-up, via optimiser, parameters ---------------------------------------
+# After Freerouting (freerouting-research.md, 2026-12-12): LastMileBlockerRipup / RetryNeighbourhood / BoardHistory
+# (last_mile) and BatchOptimizer.optRouteItemOnBoard (optimise_vias).  Each is transactional where it changes routed copper (the old
+# copper comes back unless the change is better) and deterministic (every order by routing rank, then name).
+
+def _octile(a, b):
+    di, dj = abs(a[0] - b[0]), abs(a[1] - b[1])
+    return (max(di, dj) + (math.sqrt(2) - 1) * min(di, dj)) * STEP
+
+
+def copper_length(rec):
+    return sum(_octile(a, b) for _, a, b in rec["segs"])
+
+
+def _copy(rec):
+    return {"segs": list(rec["segs"]), "vias": list(rec["vias"])} if rec else None
+
+
+def _restore(router, snapshot):
+    """Put back the copper of every net in `snapshot` ({net: copy or None})."""
+    router.rip(sorted(snapshot))
+    for net in sorted(snapshot):
+        if snapshot[net]:
+            router.add_routed(net, snapshot[net]["segs"], snapshot[net]["vias"])
+
+
+def nets_in_box(router, box):
+    """Routed nets with copper (a segment or a via) inside the box (x0, y0, x1, y1) mm."""
+    x0, y0, x1, y1 = box
+    near = set()
+    for bx in range(int(x0 // 4), int(x1 // 4) + 1):
+        for by in range(int(y0 // 4), int(y1 // 4) + 1):
+            near |= router.buckets.get((bx, by), set())
+    out = set()
+    for net in sorted(near):
+        rec = router.routed.get(net)
+        if not rec:
+            continue
+        if any(router._seg_near(seg, x0, y0, x1, y1) for seg in rec["segs"]) or any(
+                x0 <= i * STEP <= x1 and y0 <= j * STEP <= y1 for i, j in rec["vias"]):
+            out.add(net)
+    return out
+
+
+def failed_box(router, plan, failed):
+    """mm box round the failed clusters and the nearest point of the rest of the net (the open airlines)."""
+    joined = [ci for ci in range(len(plan.clusters)) if ci not in failed]
+    pts = []
+    for ci in failed:
+        aims = cluster_aims(router, plan.clusters[ci])
+        pts += aims
+        others = [t for cj in joined for t in cluster_aims(router, plan.clusters[cj])]
+        if others:
+            pts.append(min(others, key=lambda t: (min(_octile(a, t) for a in aims), t)))
+    xs = [p[0] * STEP for p in pts]
+    ys = [p[1] * STEP for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+LAST_MILE = 0                  # passes of last-mile rip-up over the nets still failing (0: off)
+LAST_MILE_RIP = 3.0            # rip cost per grid point for the "crossed" try (PRES_MAX: as few crossings as can be)
+LAST_MILE_BOXES = (1.0, 3.0)   # mm round the open airlines: the "box" tries, smallest first
+LAST_MILE_VICTIMS = 16         # at most this many other nets ripped in one try
+LAST_MILE_WINDOWS = WINDOWS + ((60.0, 20_000_000),)
+
+
+def _reroute(router, plans, nets, rank):
+    """Route `nets` (already ripped) cleanly in routing order; {net: connections failing}."""
+    out = {}
+    for net in sorted(nets, key=lambda n: (rank.get(n, 1 << 30), n)):
+        res = route_net(router, plans[net], windows=LAST_MILE_WINDOWS)
+        if res["failed"]:
+            out[net] = len(res["failed"])
+    return out
+
+
+def last_mile(router, plans, order, left, frozen=(), log=print):
+    """Last-mile rip-up for the nets still failing (`left`: {net: connections failing}).  For each, in routing
+    order, the tries are:
+    - "crossed": route it through other nets' copper at LAST_MILE_RIP per point; rip the nets it crosses; route
+      those again cleanly;
+    - "box" r: rip every other net with copper within r mm of its open airlines; route it cleanly first, then them.
+    A try is kept only if the failing connections of the nets it touched fall; otherwise their copper is put back
+    exactly.  Frozen nets are never ripped.  Repeats while a pass gains (at most LAST_MILE passes).
+    Returns {"left": {net: failing}, "rows": [(net, try, victims, before, after, kept)]}."""
+    rank = {n: k for k, n in enumerate(order)}
+    left = {n: v for n, v in left.items() if v}
+    frozen = set(frozen)
+    rows = []
+    t0 = time.time()
+    for _ in range(LAST_MILE):
+        gained = False
+        for net in sorted(left, key=lambda n: (rank.get(n, 1 << 30), n)):
+            if net not in left or net in frozen or net not in plans:
+                continue
+            for kind in ["crossed"] + [f"box {r:g}" for r in LAST_MILE_BOXES]:
+                before_left = dict(left)
+                snap = {net: _copy(router.routed.get(net))}
+                router.rip([net])
+                if kind == "crossed":
+                    res = route_net(router, plans[net], rip=LAST_MILE_RIP, windows=RIP_WINDOWS)
+                    rec = router.routed.get(net, {"segs": [], "vias": []})
+                    victims = conflicts(router, net, rec["segs"], rec["vias"]) - frozen - {net}
+                    if len(res["failed"]) >= left[net] or len(victims) > LAST_MILE_VICTIMS:
+                        _restore(router, snap)
+                        rows.append((net, kind, len(victims), left[net], None, False))
+                        continue
+                    for v in sorted(victims):
+                        snap[v] = _copy(router.routed.get(v))
+                    router.rip(sorted(victims))
+                    after = {net: len(res["failed"])} if res["failed"] else {}
+                    after.update(_reroute(router, plans, victims, rank))
+                else:
+                    res = route_net(router, plans[net], windows=LAST_MILE_WINDOWS)
+                    if not res["failed"]:
+                        victims, after = set(), {}
+                    else:
+                        r = float(kind.split()[1])
+                        x0, y0, x1, y1 = failed_box(router, plans[net], res["failed"])
+                        victims = nets_in_box(router, (x0 - r, y0 - r, x1 + r, y1 + r)) - frozen - {net}
+                        if len(victims) > LAST_MILE_VICTIMS or not victims:
+                            _restore(router, snap)
+                            rows.append((net, kind, len(victims), left[net], None, False))
+                            continue
+                        for v in sorted(victims):
+                            snap[v] = _copy(router.routed.get(v))
+                        router.rip(sorted(victims | {net}))
+                        after = _reroute(router, plans, [net], rank)
+                        after.update(_reroute(router, plans, victims, rank))
+                touched = sorted(snap)
+                was = sum(before_left.get(n, 0) for n in touched)
+                now = sum(after.get(n, 0) for n in touched)
+                keep = now < was
+                rows.append((net, kind, len(victims), was, now, keep))
+                log(f"last-mile {net} {kind}: {len(victims)} ripped, failing {was} -> {now}, "
+                    f"{'kept' if keep else 'undone'}, {time.time() - t0:.0f} s")
+                if keep:
+                    for n in touched:
+                        left.pop(n, None)
+                    left.update(after)
+                    gained = True
+                    break
+                _restore(router, snap)
+        log(f"last-mile: {sum(left.values())} connections failing on {len(left)} nets, "
+            f"{sum(1 for r in rows if r[5])} tries kept of {len(rows)}, {time.time() - t0:.0f} s")
+        if not gained:
+            break
+    return {"left": left, "rows": rows}
+
+
+VIA_OPT_COST = 0.0             # > 0: per-net via optimiser at this via cost (mm-equivalent); 0: off
+VIA_OPT_LONGER = 1.1           # a re-route may be at most this much longer (plus VIA_OPT_SLACK mm) than the old one
+VIA_OPT_SLACK = 2.0
+VIA_OPT_LOG_EVERY = 25         # a progress line every this many nets
+
+
+def optimise_vias(router, plans, order, left, frozen=(), log=print):
+    """For each complete net with vias, in routing order: rip it and route it again cleanly at VIA_OPT_COST per
+    via; keep the new copper only if every connection is made, it has fewer vias, and it is at most
+    VIA_OPT_LONGER x + VIA_OPT_SLACK as long; otherwise put the old copper back.  Returns
+    {"nets": tried, "kept": kept, "vias_before", "vias_after"}."""
+    global VIA_COST
+    rank = {n: k for k, n in enumerate(order)}
+    frozen = set(frozen)
+    before = sum(len(r["vias"]) for r in router.routed.values())
+    tried = kept = 0
+    t0 = time.time()
+    saved = VIA_COST
+    try:
+        for net in sorted(router.routed, key=lambda n: (rank.get(n, 1 << 30), n)):
+            rec = router.routed.get(net)
+            if net in frozen or net in left or net not in plans or not rec or not rec["vias"]:
+                continue
+            tried += 1
+            snap = {net: _copy(rec)}
+            router.rip([net])
+            VIA_COST = VIA_OPT_COST
+            res = route_net(router, plans[net])
+            VIA_COST = saved
+            new = router.routed.get(net, {"segs": [], "vias": []})
+            if (not res["failed"] and len(new["vias"]) < len(snap[net]["vias"])
+                    and copper_length(new) <= copper_length(snap[net]) * VIA_OPT_LONGER + VIA_OPT_SLACK):
+                kept += 1
+            else:
+                _restore(router, snap)
+            if tried % VIA_OPT_LOG_EVERY == 0:
+                vias = sum(len(r["vias"]) for r in router.routed.values())
+                log(f"via optimiser: {tried} nets tried, {kept} kept, vias {before} -> {vias}, "
+                    f"{time.time() - t0:.0f} s")
+    finally:
+        VIA_COST = saved
+    after = sum(len(r["vias"]) for r in router.routed.values())
+    log(f"via optimiser: {kept} of {tried} nets re-routed, vias {before} -> {after}, {time.time() - t0:.0f} s")
+    return {"nets": tried, "kept": kept, "vias_before": before, "vias_after": after}
+
+
+def apply_params(params):
+    """Set this module's upper-case settings from a dict (a --params JSON file); lists become tuples.  Unknown
+    names are refused, so a typo cannot pass unnoticed.  Returns the settings applied."""
+    applied = {}
+    for name, value in sorted(params.items()):
+        if name.startswith("_"):
+            continue
+        if not name.isupper() or name not in globals():
+            raise SystemExit(f"--params: unknown grid_route setting {name!r}")
+        if isinstance(value, list):
+            value = tuple(tuple(v) if isinstance(v, list) else v for v in value)
+        globals()[name] = value
+        applied[name] = value
+    return applied

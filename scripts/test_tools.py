@@ -70,5 +70,30 @@ class Tools(unittest.TestCase):
         self.assertEqual(check_board.main(), 2); os.unlink(f.name)
 
 
+
+class LeftoverGrid(unittest.TestCase):
+    def report(self):
+        def item(x1, y1, x2, y2, net):
+            return {'items': [{'description': f'Pad 1 [{net}] of U1', 'pos': {'x': x1, 'y': y1}},
+                              {'description': f'Pad 2 [{net}] of U2', 'pos': {'x': x2, 'y': y2}}]}
+        return {'unconnected_items': [item(81, 81, 85, 85, 'D9'), item(82, 88, 84, 86, 'D10'),
+                                      item(150, 20, 152, 22, 'A1'), {'items': []}]}
+
+    def test_bins_by_midpoint_and_sorts_by_count(self):
+        import leftover_grid
+        cells = leftover_grid.bin_cells(leftover_grid.leftovers(self.report()), 10)
+        self.assertEqual(cells[0], ((80, 80), ['D9', 'D10']))
+        self.assertEqual(cells[1], ((150, 20), ['A1']))
+
+    def test_reads_a_json_report(self):
+        import leftover_grid
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(self.report(), f)
+        try:
+            cells = leftover_grid.main([f.name, '--grid', '5'])
+        finally:
+            os.unlink(f.name)
+        self.assertEqual([c for c, _ in cells], [(80, 80), (80, 85), (150, 20)])
+
 if __name__ == '__main__':
     unittest.main()
