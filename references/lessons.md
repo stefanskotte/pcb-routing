@@ -234,6 +234,12 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   2026-12-14). Copy the reference's footprint and test that pad 1 sits on the right net.
 - A 2x5 USB header for a standard front-panel cable must not have a pin 9 (the key). A full 2x5 header stops
   the cable seating. Use a footprint without pad 9 and a keyed part, and test that the pad is absent.
+- Adding a sheet also adds an entry to the `sheets` list in `.kicad_pro`. That list is a cache KiCad rewrites on
+  save. If the owner has uncommitted edits in `.kicad_pro`, leave that entry out of the commit (lenice 5R9,
+  2026-12-14): the merge then goes through without touching their file, and KiCad adds the entry back when they
+  next save.
+- Agents in a worktree sandbox could not write to the main checkout or run git outside the worktree. Have them
+  write the report inside the worktree, then copy it across and lift their lessons into the skill yourself.
 
 ---
 
