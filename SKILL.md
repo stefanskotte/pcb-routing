@@ -16,7 +16,7 @@ needs another project's checkout. Numbers from past boards are examples.
 | `references/lessons.md` | what past boards taught; read it before placement, a router run or a cleanup |
 | `references/freerouting.md` | Freerouting's traps, if it is ever used again |
 | `scripts/leftover_grid.py` | maps a board's unrouted connections on a grid (default 10 mm), to find placement clusters; plain Python plus kicad-cli |
-| `references/code/` | copies of the A* routers and cleanup passes, to adapt; `grid_route_lenice.py` has negotiation with a plateau stop, last-mile rip-up and the per-net via optimiser |
+| `references/code/` | copies of the A* routers and cleanup passes, to adapt; `grid_route_lenice.py` has negotiation with a plateau stop, exact resume (history saved), last-mile rip-up and the per-net via optimiser; `place_lenice.py` has the local placement mode for adding a block |
 
 **Start here**
 - **Older board:** run `python3 scripts/check_board.py <board.kicad_pcb>` first and report the counts. Change nothing until the
@@ -85,6 +85,14 @@ can share it. A project that needs it in its own tests copies `scripts/` and nam
 
 1. **Board from code.** Placement, outline, planes and netclasses come from a generator script; the board file is never
    edited by hand. Design rules live in the generator, along with a `.kicad_dru` file for any custom rules.
+   When a schematic change adds a block to a placement that routing has already proven, place the block locally and
+   don't re-anneal the board (lenice 5R10, 2026-12-15; `references/code/place_lenice.py`, "local" variants):
+   1. Keep the base placement CSV.
+   2. Lift only the small non-decap parts centred in the block's window. Never lift an existing IC's decaps.
+   3. Place the new ICs, then their pin-side parts (series resistors, regulator inductor), then their decaps, trying
+      the other side under the IC first.
+   4. Put each lifted part back at the nearest legal spot.
+   5. Pass the placement gates, run a smoke route of the window, then do one fresh full run.
 2. **Fan-out.** Escape stubs and vias come first, made 45-degree themselves (straight, or straight-diagonal-straight; never an L, which is a 90-degree corner)
    and locked. Check every pad is reached (lenice: 689 of 689). A pour stub must become fixed copper, or carry keepouts for other nets, because a zone gives way to
    tracks routed later.

@@ -1,4 +1,4 @@
-# Reference copy from ~/Devel/lenice/tools/grid_route.py at 01342b7 (copied 2026-12-14; task 5R8, pending task review). Project-bound: adapt it, it does not run from here.
+# Reference copy from ~/Devel/lenice/tools/grid_route.py at 8d84343 (copied 2026-12-15; task 5R8 router code, review clean). Project-bound: adapt it, it does not run from here.
 """Scripted 45-degree grid router for the Amidoodle board (runs under KiCad's Python, pcbnew).
 
 Based on ralice tools/boards/dropin_scripted.py (the owner's deterministic 45-degree grid A* router): eight
@@ -99,6 +99,10 @@ def _core():
     c.g_novia_at.argtypes = [P, I, I]
     c.g_seg_free.argtypes = [P, I, I, I, I, I, I, I, I, I, I, I, I]
     c.g_set_ripcost.argtypes = [P, I, D]
+    c.g_hist_size.restype = ctypes.c_long
+    c.g_hist_size.argtypes = [P]
+    c.g_hist_get.argtypes = [P, ctypes.c_void_p]
+    c.g_hist_set.argtypes = [P, ctypes.c_void_p]
     c.g_search.argtypes = [P, I, I, I, I, I, I, I, IP, I, IP, I, IP, I, DP, IP, I, IP, IP, I, I, I]
     return c
 
@@ -264,6 +268,20 @@ class Router:
         """Grid points of the net's vias: routed and fan-out (rounded to the grid)."""
         rec = self.routed.get(net, {"vias": []})
         return sorted(set(map(tuple, rec["vias"])) | {self.ij(x, y) for x, y in self.fixed_vias.get(net, [])})
+
+    def history_bytes(self):
+        """The negotiation history grid (uint16 per layer and grid point), raw."""
+        n = self.core.g_hist_size(self.g)
+        buf = (ctypes.c_uint16 * n)()
+        self.core.g_hist_get(self.g, buf)
+        return bytes(buf)
+
+    def set_history(self, data):
+        n = self.core.g_hist_size(self.g)
+        if len(data) != 2 * n:
+            raise SystemExit(f"history grid of {len(data)} bytes, this board's has {2 * n}")
+        buf = (ctypes.c_uint16 * n).from_buffer_copy(data)
+        self.core.g_hist_set(self.g, buf)
 
     def forbid_vias(self, box):
         """No new via in the box (x0, y0, x1, y1) mm."""
@@ -1109,20 +1127,52 @@ def plateaued(counts, rounds, gain):
     return min(counts[-rounds:]) > best * (1 - gain)
 
 
-def negotiate(router, plans, order, start, iterations=None, log=print, start_failed=None):
+def continue_rounds(state, iterations=None):
+    """Rounds a resume of the saved negotiation `state` will run with `iterations` (default NEG_ITERATIONS),
+    which counts from the saved run's first round: so a resume goes on exactly as the run would have.  Refused
+    (SystemExit) when that is none: the saved run stopped on its own (plateau, or nothing left in conflict), or
+    `iterations` is not above the rounds it already did."""
+    iterations = NEG_ITERATIONS if iterations is None else iterations
+    if state.get("stopped"):
+        raise SystemExit(f"--continue-negotiation: the saved run stopped on its own after {state['it']} rounds "
+                         f"(plateau, or no conflict left); resuming would run no round. Start a fresh run instead.")
+    rounds = iterations - state["it"]
+    if rounds <= 0:
+        raise SystemExit(f"--continue-negotiation: the saved run already did {state['it']} rounds and "
+                         f"NEG_ITERATIONS is {iterations}, which counts from its first round; set it above "
+                         f"{state['it']} (for example {state['it'] + 11} for 11 more rounds).")
+    return rounds
+
+
+def negotiate(router, plans, order, start, iterations=None, log=print, start_failed=None, resume=None,
+              checkpoint=None):
     """Route the nets in `start` (failed cleanly) by negotiated congestion; returns {"iterations", "left",
     "history": [(iteration, nets in conflict, connections failing)]}.  `start_failed`: {net: connections its
-    copper leaves unmade} for the nets in `start` (KEEP_COMPLETE needs it; a start net without it is never kept)."""
-    unknown = set(start) - set(start_failed or {})
+    copper leaves unmade} for the nets in `start` (KEEP_COMPLETE needs it; a start net without it is never kept).
+    `iterations` counts rounds from the first, resumed or not.
+    `checkpoint(state)` is called before the settling, with everything a later run needs to go on exactly as if it
+    had never stopped ("it", "pres", "work", "failing", "unknown", "conflicted", "hist_rows"; the caller saves the
+    copper and the history grid with it).  `resume=state` goes on from such a state: the router must already hold
+    that copper and history.  Fresh, N rounds then resumed to M equals M rounds in one go (test_route_lastmile)."""
     rank = {n: k for k, n in enumerate(order)}
     iterations = NEG_ITERATIONS if iterations is None else iterations
-    failing = {n: k for n, k in (start_failed or {}).items() if k}
     t0 = time.time()
-    pres = PRES_START
-    work = sorted(set(start), key=lambda n: rank.get(n, 1 << 30))
-    hist_rows = []
-    conflicted = set()
-    for it in range(iterations):
+    if resume:
+        it0, pres = resume["it"], resume["pres"]
+        work, unknown = list(resume["work"]), set(resume["unknown"])
+        failing = dict(resume["failing"])
+        hist_rows = [tuple(r) for r in resume["hist_rows"]]
+        conflicted = set(resume["conflicted"])
+    else:
+        it0, pres = 0, PRES_START
+        unknown = set(start) - set(start_failed or {})
+        failing = {n: k for n, k in (start_failed or {}).items() if k}
+        work = sorted(set(start), key=lambda n: rank.get(n, 1 << 30))
+        hist_rows = []
+        conflicted = set()
+    next_it = it0
+    stopped = bool(resume and resume.get("stopped"))
+    for it in (range(it0, iterations) if not stopped else ()):
         for done_nets, net in enumerate(work, 1):
             if done_nets % PROGRESS_EVERY == 0:
                 log(f"negotiate {it}: {done_nets} of {len(work)} re-routed, {time.time() - t0:.0f} s")
@@ -1166,13 +1216,21 @@ def negotiate(router, plans, order, start, iterations=None, log=print, start_fai
         hist_rows.append((it, len(conflicted), sum(failing.values())))
         log(f"negotiate {it}: {len(work)} re-routed, {len(conflicted)} nets in conflict, "
             f"{sum(failing.values())} connections failing, pres {pres:.2f}, {time.time() - t0:.0f} s")
+        pres_now = pres
+        work = sorted(conflicted | set(failing), key=lambda n: rank.get(n, 1 << 30))
+        pres = min(PRES_MAX, pres * PRES_GROWTH)
+        next_it = it + 1
         if not conflicted and not failing:
+            stopped = True
             break
         if NEG_PLATEAU and plateaued([row[1] for row in hist_rows], NEG_PLATEAU, NEG_PLATEAU_GAIN):
             log(f"negotiate: plateau after {len(hist_rows)} rounds, settling")
+            pres, stopped = pres_now, True
             break
-        work = sorted(conflicted | set(failing), key=lambda n: rank.get(n, 1 << 30))
-        pres = min(PRES_MAX, pres * PRES_GROWTH)
+    if checkpoint is not None:
+        checkpoint({"it": max(next_it, it0), "pres": pres, "work": work, "failing": dict(sorted(failing.items())),
+                    "unknown": sorted(unknown), "conflicted": sorted(conflicted),
+                    "hist_rows": [list(r) for r in hist_rows], "stopped": stopped})
     # settle what is still contested: the later net (routing order) gives way
     for net in sorted(conflicted, key=lambda n: -rank.get(n, 1 << 30)):
         if net not in router.routed or not _contested(router, net):
@@ -1248,6 +1306,7 @@ LAST_MILE_RIP = 3.0            # rip cost per grid point for the "crossed" try (
 LAST_MILE_BOXES = (1.0, 3.0)   # mm round the open airlines: the "box" tries, smallest first
 LAST_MILE_VICTIMS = 16         # at most this many other nets ripped in one try
 LAST_MILE_WINDOWS = WINDOWS + ((60.0, 20_000_000),)
+LAST_MILE_TRIES = ("crossed", "box")   # which tries, in this order ("box" stands for every LAST_MILE_BOXES size)
 
 
 def _reroute(router, plans, nets, rank):
@@ -1279,7 +1338,9 @@ def last_mile(router, plans, order, left, frozen=(), log=print):
         for net in sorted(left, key=lambda n: (rank.get(n, 1 << 30), n)):
             if net not in left or net in frozen or net not in plans:
                 continue
-            for kind in ["crossed"] + [f"box {r:g}" for r in LAST_MILE_BOXES]:
+            kinds = (["crossed"] if "crossed" in LAST_MILE_TRIES else []) + (
+                [f"box {r:g}" for r in LAST_MILE_BOXES] if "box" in LAST_MILE_TRIES else [])
+            for kind in kinds:
                 before_left = dict(left)
                 snap = {net: _copy(router.routed.get(net))}
                 router.rip([net])
@@ -1380,17 +1441,54 @@ def optimise_vias(router, plans, order, left, frozen=(), log=print):
     return {"nets": tried, "kept": kept, "vias_before": before, "vias_after": after}
 
 
+# Settings --params may change (route.py, route_area.py): the costs and limits of the search, negotiation and the
+# part 8 steps.  Structural constants (STEP, the layers, the paths, the net codes) are not settings.
+TUNABLES = ("BEND_COST", "VIA_COST", "HEURISTIC_WEIGHT", "AGAINST_GRAIN", "WINDOWS", "RIP_WINDOWS",
+            "RIP_HEURISTIC_WEIGHT", "CLEAN_TRY", "RIP_RETRY", "HIST_CAP", "HIST_WEIGHT", "PRES_START", "PRES_GROWTH",
+            "PRES_MAX", "NEG_HIST_STEP", "NEG_ITERATIONS", "KEEP_COMPLETE", "NEG_PLATEAU", "NEG_PLATEAU_GAIN",
+            "PROGRESS_EVERY", "LAST_MILE", "LAST_MILE_RIP", "LAST_MILE_BOXES", "LAST_MILE_VICTIMS",
+            "LAST_MILE_WINDOWS", "LAST_MILE_TRIES", "VIA_OPT_COST", "VIA_OPT_LONGER", "VIA_OPT_SLACK",
+            "VIA_OPT_LOG_EVERY")
+
+
+def _typed(name, value, default):
+    """`value` in the type of `default` (int may stand for float; a list for a tuple, element by element)."""
+    if isinstance(default, bool):
+        ok = isinstance(value, bool)
+    elif isinstance(default, float):
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+        value = float(value) if ok else value
+    elif isinstance(default, int):
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    elif isinstance(default, tuple):
+        ok = isinstance(value, (list, tuple)) and (not default or len(value) > 0)
+        if ok and default:            # position by position when the lengths agree, else like the first element
+            value = tuple(_typed(name, v, default[k] if len(value) == len(default) else default[0])
+                          for k, v in enumerate(value))
+    else:
+        ok = type(value) is type(default)
+    if not ok:
+        raise SystemExit(f"--params: {name} must be like {default!r}, not {value!r}")
+    return value
+
+
 def apply_params(params):
-    """Set this module's upper-case settings from a dict (a --params JSON file); lists become tuples.  Unknown
-    names are refused, so a typo cannot pass unnoticed.  Returns the settings applied."""
+    """Set this module's settings (TUNABLES) from a dict (a --params JSON file), each checked against its
+    default's type (an int may stand for a float, a list for a tuple), all before anything is routed: a typo or a
+    quoted number is refused at once, not hours later.  Keys starting with "_" are comments.  Returns the
+    settings applied."""
     applied = {}
     for name, value in sorted(params.items()):
         if name.startswith("_"):
             continue
-        if not name.isupper() or name not in globals():
-            raise SystemExit(f"--params: unknown grid_route setting {name!r}")
-        if isinstance(value, list):
-            value = tuple(tuple(v) if isinstance(v, list) else v for v in value)
+        if name not in TUNABLES:
+            raise SystemExit(f"--params: {name!r} is not a grid_route setting (see TUNABLES)")
+        applied[name] = _typed(name, value, globals()[name])
+    for name, value in applied.items():
         globals()[name] = value
-        applied[name] = value
     return applied
+
+
+def settings():
+    """Every setting's current value, for the provenance of a run."""
+    return {name: globals()[name] for name in TUNABLES}

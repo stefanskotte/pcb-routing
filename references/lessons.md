@@ -192,7 +192,7 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
 - New parts added by a schematic script put their Value field on silkscreen. Check that before the renders reach
   the owner, or the boards look cluttered with part numbers.
 
-- **Adding a block to a proven placement: place it locally, don't re-anneal (lenice 5R10, 2026-12-16).** A schematic
+- **Adding a block to a proven placement: place it locally, don't re-anneal (lenice 5R10, 2026-12-15).** A schematic
   change added 66 parts (an RP2350 video block). A whole-board re-anneal would have moved hundreds of parts that
   routing had proven. The placer gained a local mode: keep the base CSV, lift only the small parts centred in the
   block's window (40 of them), place the new parts, then put each lifted part back at the nearest legal spot (38

@@ -1,4 +1,4 @@
-# Reference copy from ~/Devel/lenice/tools/route_area.py at 01342b7 (copied 2026-12-14; task 5R8, pending task review). Project-bound: adapt it, it does not run from here.
+# Reference copy from ~/Devel/lenice/tools/route_area.py at 8d84343 (copied 2026-12-15; task 5R8 router code, review clean). Project-bound: adapt it, it does not run from here.
 #!/usr/bin/env python3
 """Smoke test for one area of the board: route only the nets with a pad in it, and count what fails.
 

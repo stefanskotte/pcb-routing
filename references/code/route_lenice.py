@@ -1,4 +1,4 @@
-# Reference copy from ~/Devel/lenice/tools/route.py at 01342b7 (copied 2026-12-14; task 5R8, pending task review). Project-bound: adapt it, it does not run from here.
+# Reference copy from ~/Devel/lenice/tools/route.py at 8d84343 (copied 2026-12-15; task 5R8 router code, review clean). Project-bound: adapt it, it does not run from here.
 #!/usr/bin/env python3
 """Route hardware/2000ATX.kicad_pcb.  Runs after tools/build_pcb.py.
 
@@ -749,6 +749,74 @@ def stages(board, router, ram):
             ("rest", rest, False)], plans
 
 
+def file_sha256(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def git_revision():
+    """HEAD, with "+dirty" when the router's code or tests have uncommitted changes."""
+    import subprocess
+    root = Path(__file__).resolve().parent.parent
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--", "tools", "tests"],
+                           capture_output=True, text=True).stdout.strip()
+    return head + ("+dirty" if dirty else "")
+
+
+def provenance(board_path, params, argv):
+    """What produced a run's copper: the input board's hash, the code revision, every router setting."""
+    import grid_route
+    return {"board": str(board_path), "board_sha256": file_sha256(board_path), "git": git_revision(),
+            "params": params, "settings": grid_route.settings(), "argv": list(argv)}
+
+
+def save_state(path, data, router=None, inputs=()):
+    """A saved run state (stages.json, negotiated.json), with the router's history grid beside it when `router`
+    is given (<name>.hist.z, its SHA-256 in the JSON).  Refuses to write over any of `inputs`: a run that
+    resumes from a state must not overwrite it, or running the same command twice resumes twice."""
+    import zlib
+    path = Path(path)
+    for src in inputs:
+        if path.resolve() == Path(src).resolve():
+            raise SystemExit(f"refusing to write {path} over this run's own input: give another --workdir")
+    data = dict(data)
+    if router is not None:
+        hist = zlib.compress(router.history_bytes(), 1)
+        hist_path = path.with_name(path.stem + ".hist.z")
+        if any(hist_path.resolve() == Path(src).with_name(Path(src).stem + ".hist.z").resolve() for src in inputs):
+            raise SystemExit(f"refusing to write {hist_path} over this run's own input")
+        hist_path.write_bytes(hist)
+        data["history"] = {"file": hist_path.name, "sha256": __import__("hashlib").sha256(hist).hexdigest()}
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def load_state(path, router=None, board_sha256=None):
+    """A saved run state; refused when it was made from another board (or has no provenance to check).  With
+    `router`, its history grid is restored."""
+    import hashlib
+    import zlib
+    path = Path(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    made_from = (data.get("provenance") or {}).get("board_sha256")
+    if board_sha256 is not None and made_from != board_sha256:
+        raise SystemExit(f"{path} was made from another board ({made_from}), not this one ({board_sha256})")
+    if router is not None:
+        if "history" not in data:
+            raise SystemExit(f"{path} has no history grid: it cannot be resumed exactly")
+        raw = (path.parent / data["history"]["file"]).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != data["history"]["sha256"]:
+            raise SystemExit(f"{data['history']['file']} does not match {path}")
+        router.set_history(zlib.decompress(raw))
+    return data
+
+
+def source_record(path, data):
+    """A resumed run's source: the file, its hash and the provenance it carries (a chain, when it was itself
+    resumed)."""
+    return {"path": str(path), "sha256": file_sha256(path), "provenance": data.get("provenance")}
+
+
 def route_board(board, pcbnew, args, ram, summary):
     """Stages, rip-up, straightening; the copper is written to `board`."""
     import grid_route
@@ -761,8 +829,11 @@ def route_board(board, pcbnew, args, ram, summary):
     order = [n for _, nets, _ in plan_stages for n in nets]
     summary["connections"] = sum(len(plans[n].clusters) - 1 for n in order)
     failing = {}
+    prov = summary.setdefault("provenance", {})
+    inputs = [x for x in (args.from_stages, args.from_negotiated) if x]
     if args.from_stages:
-        saved = json.loads(Path(args.from_stages).read_text(encoding="utf-8"))
+        saved = load_state(args.from_stages, board_sha256=prov.get("board_sha256"))
+        prov.setdefault("sources", []).append(source_record(args.from_stages, saved))
         for net, rec in sorted(saved["frozen"].items()):
             router.add_routed(net, *grid_route.load_copper(rec))
         grid_route.freeze(router, sorted(saved["frozen"]))
@@ -791,30 +862,58 @@ def route_board(board, pcbnew, args, ram, summary):
         summary["phases"].append(row)
         print(f"stage {name}: {row}", flush=True)
     if not args.from_stages:
-        (args.workdir / "stages.json").write_text(json.dumps({
+        save_state(args.workdir / "stages.json", {
             "routed": router.routed, "frozen": getattr(router, "frozen", {}), "failing": failing,
-            "phases": summary["phases"]}), encoding="utf-8")
+            "phases": summary["phases"], "provenance": prov}, inputs=inputs)
     t0 = time.time()
     frozen_nets = {n for _, nets, fz in plan_stages if fz for n in nets}
+    cp = {}
+
+    def keep_checkpoint(state):          # the state before the settling, to resume from exactly
+        cp["state"] = state
+        cp["routed"] = {n: {"segs": list(r["segs"]), "vias": list(r["vias"])} for n, r in router.routed.items()}
     if args.from_negotiated:
-        saved = json.loads(Path(args.from_negotiated).read_text(encoding="utf-8"))
+        # the history grid comes back with the copper, so what follows (last-mile, plane repair's negotiation)
+        # is what an uninterrupted run would do
+        saved = load_state(args.from_negotiated, router=router, board_sha256=prov.get("board_sha256"))
+        prov.setdefault("sources", []).append(source_record(args.from_negotiated, saved))
         router.rip(sorted(router.routed))
-        for net, rec in sorted(saved["routed"].items()):
-            router.add_routed(net, *grid_route.load_copper(rec))
-        left = dict(saved["left"])
         summary["phases"] = saved["phases"]
         summary["from_negotiated"] = str(args.from_negotiated)
+        if args.continue_negotiation:
+            # further rounds, from the copper and state before the saved run's settling: as if it had not stopped
+            for net, rec in sorted(saved["checkpoint"]["routed"].items()):
+                router.add_routed(net, *grid_route.load_copper(rec))
+            rip = grid_route.negotiate(router, plans, order, [], resume=saved["checkpoint"]["state"],
+                                       checkpoint=keep_checkpoint)
+            left = {n: v for n, v in failing.items() if n in frozen_nets}
+            left.update(rip["left"])
+            summary["phases"] = [ph for ph in summary["phases"] if ph.get("name") != "negotiate"]
+            summary["phases"].append({"name": "negotiate", "iterations": rip["iterations"],
+                                      "history": rip["history"], "failing_after": sum(left.values()),
+                                      "resumed_from": str(args.from_negotiated),
+                                      "seconds": round(time.time() - t0, 1)})
+            print(f"negotiate (continued): {summary['phases'][-1]}", flush=True)
+            save_state(args.workdir / "negotiated.json", {
+                "routed": router.routed, "left": left, "phases": summary["phases"], "checkpoint": cp,
+                "provenance": prov}, router=router, inputs=inputs)
+        else:
+            for net, rec in sorted(saved["routed"].items()):
+                router.add_routed(net, *grid_route.load_copper(rec))
+            left = dict(saved["left"])
     else:
         queue = [n for n in order if n in failing and n not in frozen_nets]
-        rip = grid_route.negotiate(router, plans, order, queue, start_failed={n: failing[n] for n in queue})
+        rip = grid_route.negotiate(router, plans, order, queue, start_failed={n: failing[n] for n in queue},
+                                   checkpoint=keep_checkpoint)
         left = {n: v for n, v in failing.items() if n in frozen_nets}
         left.update(rip["left"])
         summary["phases"].append({"name": "negotiate", "iterations": rip["iterations"], "history": rip["history"],
                                   "failing_before": sum(failing.values()),
                                   "failing_after": sum(left.values()), "seconds": round(time.time() - t0, 1)})
         print(f"negotiate: {summary['phases'][-1]}", flush=True)
-        (args.workdir / "negotiated.json").write_text(json.dumps({
-            "routed": router.routed, "left": left, "phases": summary["phases"]}), encoding="utf-8")
+        save_state(args.workdir / "negotiated.json", {
+            "routed": router.routed, "left": left, "phases": summary["phases"], "checkpoint": cp,
+            "provenance": prov}, router=router, inputs=inputs)
     left = after_negotiation(router, plans, order, left, frozen_nets, summary)
     import trackgeom
     before = trackgeom.per_net(*grid_route.geometry_records(router))
@@ -1105,6 +1204,8 @@ def main(argv=None):
                         help="skip the routing stages: start rip-up from a stages.json an earlier run wrote")
     parser.add_argument("--from-negotiated", type=Path,
                         help="with --from-stages: skip negotiation too, from the negotiated.json an earlier run wrote")
+    parser.add_argument("--continue-negotiation", action="store_true",
+                        help="with --from-negotiated: negotiate further from that copper before the later steps")
     parser.add_argument("--refill-only", action="store_true",
                         help="refill the zones of an already routed board and save")
     parser.add_argument("--via-cost", type=float,
@@ -1125,6 +1226,16 @@ def main(argv=None):
         grid_route.KEEP_COMPLETE = True
     params = grid_route.apply_params(json.loads(args.params.read_text(encoding="utf-8"))) if args.params else {}
     started = time.time()
+    prov = provenance(args.board, params, argv_used)          # before anything is written to the board file
+    if args.continue_negotiation:
+        # checked before any routing: a resume that would run no round is refused, not found out hours later
+        if not (args.from_negotiated and args.from_stages):
+            raise SystemExit("--continue-negotiation needs --from-stages and --from-negotiated")
+        state = json.loads(Path(args.from_negotiated).read_text(encoding="utf-8")).get("checkpoint", {}).get("state")
+        if not state:
+            raise SystemExit(f"{args.from_negotiated} has no negotiation state to resume (older code)")
+        print(f"continue negotiation: {grid_route.continue_rounds(state)} more rounds after {state['it']}",
+              flush=True)
 
     import pcbnew
     seed_uuids(pcbnew, args.board.read_bytes())
@@ -1149,7 +1260,8 @@ def main(argv=None):
         return
     if args.from_board:
         board = pcbnew.LoadBoard(str(args.board))
-        summary = {"from_board": str(args.board), "unrouted_before": unrouted_count(board), "phases": []}
+        summary = {"from_board": str(args.board), "unrouted_before": unrouted_count(board), "phases": [],
+                   "provenance": prov}
         router, plans, order = repair_board(board, pcbnew, args, ram, summary)
         repair_planes(board, pcbnew, args, router, plans, order, summary)
         router.close()
@@ -1184,7 +1296,8 @@ def main(argv=None):
         print(f"unrouted after fan-out: {unrouted_count(board)}")
         return
     summary = {"fanout_pads": done, "unrouted_after_fanout": unrouted_count(board), "phases": [],
-               "via_cost": grid_route.VIA_COST, "keep_complete": grid_route.KEEP_COMPLETE, "params": params}
+               "via_cost": grid_route.VIA_COST, "keep_complete": grid_route.KEEP_COMPLETE, "params": params,
+               "provenance": prov}
     router, plans, order = route_board(board, pcbnew, args, ram, summary)
     repair_planes(board, pcbnew, args, router, plans, order, summary)
     router.close()
@@ -1233,6 +1346,7 @@ def write_result(path, board_path, workdir, summary, started):
               "vias": summary.get("vias"), "segments": summary.get("segments"),
               "trackgeom": summary.get("geometry", {}), "drc": drc_counts(board_path, workdir),
               "copper_hash": digest, "copper_items": items, "failing": summary.get("failing", {}),
+              "provenance": summary.get("provenance", {}),
               "phases": [{k: v for k, v in ph.items() if k not in ("kept", "history")} for ph in summary["phases"]],
               "seconds": round(time.time() - started, 1)}
     Path(path).write_text(json.dumps(result, indent=1), encoding="utf-8")

@@ -1,4 +1,4 @@
-/* Reference copy from ~/Devel/lenice/tools/route_core.c at 01342b7 (copied 2026-12-14; task 5R8, pending task review). Project-bound: adapt it, it does not run from here. */
+/* Reference copy from ~/Devel/lenice/tools/route_core.c at 8d84343 (copied 2026-12-15; task 5R8, review clean). Project-bound. */
 /* route_core.c: the fast part of tools/grid_route.py, the Amidoodle board's scripted 45-degree router.
 
    Search and clearance fields in C, loaded through ctypes by KiCad's Python (which has no numpy). grid_route.py
@@ -243,6 +243,11 @@ int g_seen(Grid *g, int which, int net, int l, int i, int j) {
 int g_owner(Grid *g, int which, int l, int i, int j) {
     return g->field[which][((size_t)l * g->ny + j) * g->nx + i].n1;
 }
+
+/* the whole history grid, for saving a negotiation and resuming it exactly */
+long g_hist_size(Grid *g) { return (long)g->nl * g->ny * g->nx; }
+void g_hist_get(Grid *g, uint16_t *out) { memcpy(out, g->hist, sizeof(uint16_t) * (size_t)g_hist_size(g)); }
+void g_hist_set(Grid *g, const uint16_t *in) { memcpy(g->hist, in, sizeof(uint16_t) * (size_t)g_hist_size(g)); }
 
 void g_hist_add(Grid *g, int l, int i, int j, int amount, int cap) {
     uint16_t *h = &g->hist[((size_t)l * g->ny + j) * g->nx + i];
