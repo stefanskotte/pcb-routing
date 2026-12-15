@@ -305,6 +305,11 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   on a pinned one that is gone. Use the 3 mm rule at placement; do not re-place a finished board for it without asking.
 - **Count terminals the same way everywhere.** Two correct-looking checkers differed by one compact 90 and one jog, because one
   took a joint inside a via's ring, off its centre, as a free node. A joint in a via's copper is a via joint.
+- **A line that must cross round a neighbour's via is a staircase by default** (webadf lwb-adapter, 2026-12-15). GPIO0 left
+  its via and went round WL_ON's via 1 mm west: NW, W 0.58 mm, SW 0.71 mm, S, a staircase. Its own `check45.py` passed it
+  (it allows 90-degree bends and has no staircase count). Size the detour from the clearance: the lift over the via is via
+  radius + half track + clearance (0.25 + 0.075 + 0.15 = 0.475 mm; 0.5 used); then make the run beside the via at least
+  1 mm and the last diagonal at least 0.5 mm. That ended the staircase (1 -> 0), with DRC 0, pins 98/98.
 
 ### Making the tools work on any board (2026-12-13)
 
