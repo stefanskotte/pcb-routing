@@ -131,6 +131,9 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   did (half in the CIA area; Zorro to CPU; round U1500): placement again.
 - Watch the via count: a 1.5 mm-equivalent via cost gave 3545 vias against Freerouting's 1703. Tune the via cost
   before calling a board done.
+  lenice d37 (2026-12-15) raised the via cost from the default to 2.25 mm-equivalent, with everything else as d36.
+  It came out at 3711 vias against 4244 (-12.6%), with 46 unrouted against 48 and DRC 0 errors. So a higher via
+  cost cost no routability here; try it before the per-net via optimiser.
 - A broad plane-island repair (rip up every net near an island) can undo routing: d21 went from 85 to 98 unrouted.
   Keep the repair to the nets that actually touch the island.
 - A C core needs a C compiler on the machine (system `cc`, loaded from KiCad's Python via ctypes); say so in the
