@@ -160,7 +160,9 @@ negotiation. They run under KiCad's Python (pcbnew).
   lenice: −8% vias over the whole board.
 - **Save the negotiated state** (lenice: `negotiated.json`, resumed with `--from-negotiated`). Negotiation is most of
   a full run's time (about 14 h on lenice). Every later step (last-mile settings, via optimiser, cleanup) can then
-  be tried from the saved state in a few hours.
+  be tried from the saved state in a few hours. Save the history cost of every grid point and the present-cost
+  factor too, and have a way to continue negotiation from the saved state (lenice: `--continue-negotiation`). Then
+  a run that hit its round cap can be resumed exactly, instead of restarting history from zero.
 - **One last-mile pass does most of the work.** On lenice d36, pass 2 gained 4 connections for about 2 h.
 - **A JSON command line and a result file.** Every router option comes in as a JSON `{setting: value}` file. Every
   run writes a result file holding the unrouted count, vias, DRC, trackgeom counts and a copper hash. That way
