@@ -164,6 +164,11 @@ negotiation. They run under KiCad's Python (pcbnew).
   be tried from the saved state in a few hours. Save the history cost of every grid point and the present-cost
   factor too, and have a way to continue negotiation from the saved state (lenice: `--continue-negotiation`). Then
   a run that hit its round cap can be resumed exactly, instead of restarting history from zero.
+  Without the history, a resumed run doesn't reproduce a fresh one (lenice 5R8 review, 2026-12-15): plane repair's
+  negotiation reads the history. Test that a resumed run gives byte-identical copper to an uninterrupted run.
+  Every saved state and result file records where it came from: its source file and that file's hash, the
+  settings that made it, and this run's settings. Never write over the input state. Type-check every settings
+  file at startup, because a quoted number that crashes 20 h into a run costs the whole run.
 - **One last-mile pass does most of the work.** On lenice d36, pass 2 gained 4 connections for about 2 h.
 - **A JSON command line and a result file.** Every router option comes in as a JSON `{setting: value}` file. Every
   run writes a result file holding the unrouted count, vias, DRC, trackgeom counts and a copper hash. That way
