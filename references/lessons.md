@@ -216,6 +216,11 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   block gets placed and routed later as a local re-place and area re-route. Make the fab outputs (gerbers,
   drill, position, final DRC and silkscreen) only after the last schematic change has been placed and routed,
   or they get thrown away.
+  Caveat (lenice, 2026-12-15): merging the schematic change while routing runs are still going means none of
+  those runs matches the netlist at HEAD any more, so none can be committed. Either merge it only after the routed
+  board is committed, or plan for it: place only the new block onto the proven placement (a local placement mode
+  that keeps every existing part and moves only what the block displaces, never a whole-board re-anneal), then do
+  one fresh full run at HEAD. Before you approve a run, check that its netlist matches HEAD.
 - A schematic-only task that adds parts, or swaps a part under an existing ref, turns the board parity and
   placement tests red until the re-place (lenice 5R9, 2026-12-14: 17 tests). Hand those tests over as the layout
   task's to-do list; don't touch the board in the schematic task.
