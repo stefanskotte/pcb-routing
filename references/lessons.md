@@ -192,6 +192,24 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
 - New parts added by a schematic script put their Value field on silkscreen. Check that before the renders reach
   the owner, or the boards look cluttered with part numbers.
 
+- **Adding a block to a proven placement: place it locally, don't re-anneal (lenice 5R10, 2026-12-16).** A schematic
+  change added 66 parts (an RP2350 video block). A whole-board re-anneal would have moved hundreds of parts that
+  routing had proven. The placer gained a local mode: keep the base CSV, lift only the small parts centred in the
+  block's window (40 of them), place the new parts, then put each lifted part back at the nearest legal spot (38
+  moved, the farthest about 20 mm). It passed every placement, board and mechanical test (47) first time once these
+  were fixed:
+  - **Never lift an existing IC's decoupling caps.** A lifted +5V cap came back 8 mm from its RAM chip, because the
+    new block had taken the room by its pin. Leave base decaps where they are and fit the block round them.
+  - **Put a new IC's pin-side parts down before its decaps.** Series resistors and the regulator inductor came out
+    8.5-13.5 mm from their pins when they went after the decaps. Placed right after the IC: 0.7-4.8 mm.
+  - **Try the other side under the IC first for its decaps** (a QFN-80 on the back): five of its caps came within
+    2 mm. The rest stayed at 2.6-7 mm, because the supply pins are spread all round the package.
+  - **A new footprint under an old fixed reference** (USB-A to HDMI-A): at the old fixed spot it ran 2 mm off the
+    board and into a fixed neighbour. Move the fixed spot within the old connector's span, and check the rear-panel
+    test, the edge clearance of shield pads and the courtyard gap together.
+  - Some placement targets in a brief can be impossible under the owner's keep-outs (ESD within 10 mm of a corner
+    port: the nearest legal spot was 31-37 mm away). Log the conservative choice and its measured cost, and carry on.
+
 ### Schematic changes ahead of a re-layout (lenice, 2026-12-12)
 - KiCad treats a reference ending in a letter (RN100A) as unannotated and warns on every netlist export. Name
   split parts RN100-1, RN100-2, or with a digit suffix.
