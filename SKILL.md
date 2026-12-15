@@ -144,7 +144,8 @@ negotiation. They run under KiCad's Python (pcbnew).
   contested. Conflicts fell 373 -> 139 over 25 rounds and failing connections 215 -> about 100. It is slow (about
   3 h for 25 rounds on 1642 connections) and flattens out; raising the present cost faster did not help.
 - **Things that did not help on lenice:** a higher via cost (3.0 against 1.5: 28% fewer vias, a few percent more
-  failures); keep-complete (never accept a less complete re-route: 107 against 74 left); restarting negotiation on
+  failures, before last-mile rip-up existed; with last-mile on, 2.25 against 1.5 gave 46 against 48 unrouted and
+  12.6% fewer vias, lenice d37); keep-complete (never accept a less complete re-route: 107 against 74 left); restarting negotiation on
   a settled board (206 -> 241 nets in conflict). None of them replaces placement.
 - **Present-cost cap.** When conflicts stay flat at the cap, the board is over capacity. Raising the cap (lenice: 3.0
   to 6.0) gained only 222 → 209 conflicts by round 20. Stop at the plateau and move to last-mile.
