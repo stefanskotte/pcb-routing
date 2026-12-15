@@ -209,6 +209,10 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
     test, the edge clearance of shield pads and the courtyard gap together.
   - Some placement targets in a brief can be impossible under the owner's keep-outs (ESD within 10 mm of a corner
     port: the nearest legal spot was 31-37 mm away). Log the conservative choice and its measured cost, and carry on.
+    Read the owner's rule in full before accepting that cost. The lenice port keep-out allows a port's own ESD
+    and filter parts as listed exceptions. The HDMI ESD clamp went on the back, 3.5 mm behind its socket instead of
+    37 mm away, with a two-way test that pins it to that port's band (2026-12-15). An ESD clamp far from its
+    connector protects little.
 
 ### Schematic changes ahead of a re-layout (lenice, 2026-12-12)
 - KiCad treats a reference ending in a letter (RN100A) as unannotated and warns on every netlist export. Name
