@@ -214,6 +214,13 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
     37 mm away, with a two-way test that pins it to that port's band (2026-12-15). An ESD clamp far from its
     connector protects little.
 
+- **Check each clock net's class against the pitch of the pins it lands on (lenice 5R10, 2026-12-16).** A new
+  clock net (7 MHz into an RP2350's XIN on a 0.4 mm-pitch QFN-80) went into the board's Clock class (0.2 mm track,
+  0.3 mm clearance). No track of that class fits between pins 0.4 mm apart, so the frozen clock stage left it
+  unrouted, and it would have stayed so after a day's run. A second class for clocks on fine-pitch pins (signal
+  width and clearance, still routed first, frozen, 1 mm between turns) routed it at 29.4 mm with 3 vias. Route the
+  clock stage on its own on every new placement (seconds) before starting a full run.
+
 ### Schematic changes ahead of a re-layout (lenice, 2026-12-12)
 - KiCad treats a reference ending in a letter (RN100A) as unannotated and warns on every netlist export. Name
   split parts RN100-1, RN100-2, or with a digit suffix.
