@@ -173,6 +173,11 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   - work out boxes from the courtyard shapes in whole nanometres, with arcs given a box that contains KiCad's;
   - sort parts, nets and pins by reference and pin, so a shuffled netlist gives the same board;
   - test both, and check the static set-up over a hundred or more runs; a rare glitch needs that many to show.
+  - **KiCad's courtyard box lies the stroke less 5 um outside a straight outline's centre line** (0 for a stroke
+    of 5 um or less), measured in KiCad 10 on rectangles and segments with strokes of 5-150 um. lenice first used
+    "half the stroke + 20 um", which matches only the library's usual 0.05 mm stroke (45 um either way) and was
+    20 um too big for a vendor footprint drawn at 0.01 mm (2026-12-16). Measure the rule over several strokes,
+    not one, and keep a test that compares every footprint in the design with KiCad.
 - Every placement variant needs a fan-out gate: the router's fan-out on each variant's board, 0 failures. On
   lenice a review fix round re-annealed one variant and broke fan-out without anyone noticing. The fix was a
   small via margin round two-pad SMD parts with a plane pad, and no plane-pad passive on the front over a large
