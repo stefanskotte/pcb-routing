@@ -109,6 +109,10 @@ can share it. A project that needs it in its own tests copies `scripts/` and nam
       same window and the same starting state.
    4. Run the whole board again only if the variant is clearly better, meaning fewer failing with vias within +5%.
    5. Change one variable per full run. A full run takes 10-20 h on a dense board.
+   6. Compare full runs at the same negotiation depth. A round cap that stops one run while its conflicts are
+      still falling makes that placement look worse than it is (lenice d39, 2026-12-15: cut at 14 rounds with 239
+      conflicts and still falling, against d36's 191 after 25 rounds). Resume the capped run from its saved
+      negotiated state until the plateau stop fires, then compare.
 6. **Clean up** after every stage, not only at the end (section 5).
 7. **Check** (section 6). Write the board only when the result has 0 unconnected and DRC did not get worse.
 8. **Reproducible.** The same board in must give the same copper out, byte-identical. A test rebuilds the board and
