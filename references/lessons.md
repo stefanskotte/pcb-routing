@@ -365,6 +365,11 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   | layer-direction cost 0.5 | 76 | 35 |
 
   The layer-direction cost hurt the power nets. Drop all three.
+- **With last-mile rip-up on, a higher via cost no longer costs completion (lenice d37, 2026-12-15).** Same
+  board and settings as d36 (via cost 1.5 mm: 48 unrouted, 4244 vias), via cost 2.25 mm: **46 unrouted, 3711 vias
+  (-12.6%)**, DRC 0 errors. Negotiation settled to 160 failing (d36 176) and last-mile cleared it to 46. Before
+  last-mile existed, via cost 3.0 cost a few percent of completion (part 5); re-measure the via cost whenever the
+  router gains a finishing step.
 - **What top-side assembly costs.** Moving all resistors to the top raised the corridor's unrouted count from 4 to
   10. Also moving the non-decoupling capacitors gave 7 unrouted and about 6% more vias, with about half as many
   parts on the back (458 → 245). Measure each top-side batch with the same smoke test before committing to it.
