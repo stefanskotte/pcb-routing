@@ -159,12 +159,24 @@ class Grid:
                     if not own:
                         self._mark_shape([m], shape, pad.GetBoundingBox(), rt)
                         self._mark_shape([self.via], shape, pad.GetBoundingBox(), rv)
+                if own and pad.HasHole():
+                    # no via crowding its own plated pad either: the copper between them necks down
+                    shape = pad.GetEffectiveShape(self.layer_ids["F.Cu"])
+                    self._mark_shape([self.via], shape, pad.GetBoundingBox(), VIA_D / 2 + CLEARANCE)
                 if own and not pad.HasHole():
                     # no via inside an SMD pad of the own net (no via-in-pad)
                     shape = pad.GetEffectiveShape(self.layer_ids["F.Cu"])
                     self._mark_shape([self.via], shape, pad.GetBoundingBox(), VIA_D / 2 + 0.05)
         for x, y, r in drills:
             self._mark_seg([self.via], x, y, x, y, r + VIA_DRILL / 2 + HOLE_TO_HOLE + MARGIN)
+        # no F.Cu track under J3's housing (it lies on the board; tracks there also squeeze between its pads)
+        from netlist import Y3
+        j3_top = Y3 - 1.25 - 0.8 - CLEARANCE
+        for j in range(self.ny):
+            if self.y0 + j * GRID > j3_top:
+                row = j * self.nx
+                for i in range(self.nx):
+                    self.track["F.Cu"][row + i] = 1
         bb = b.GetBoardEdgesBoundingBox()
         ex0, ey0, ex1, ey1 = _mm(bb.GetLeft()), _mm(bb.GetTop()), _mm(bb.GetRight()), _mm(bb.GetBottom())
         for j in range(self.ny):
@@ -236,6 +248,7 @@ def astar(b, net, starts, goals, to_plane=False):
         x, y = g.xy(i, j)
         return math.hypot(x - sx, y - sy) >= JOG_MIN
 
+    b_locked = net.startswith("L") or net == "+5V"
     heap, best, prev = [], {}, {}
     seq = 0
     for st in starts:
@@ -264,6 +277,8 @@ def astar(b, net, starts, goals, to_plane=False):
             break
         k = j * g.nx + i
         lname = Ls[li]
+        if lname == "B.Cu" and b_locked:
+            continue            # a net with a fixed line joins it by a via onto the line, never along B.Cu
         for nd, (di, dj) in enumerate(DIRS):
             if d == 8:
                 tc, nrun = 0.0, 1
@@ -296,6 +311,8 @@ def astar(b, net, starts, goals, to_plane=False):
                 if lj == li:
                     continue
                 if not own_via and g.track[Ls[lj]][k] and (lj, i, j) not in goal:
+                    continue
+                if b_locked and Ls[lj] == "B.Cu" and (lj, i, j) not in goal:
                     continue
                 ns = (lj, i, j, 8, 0)
                 nc = c + (0.05 if own_via else VIA_COST)
@@ -620,6 +637,43 @@ def remove_dangling_vias(b):
     return total
 
 
+def trim_lines(b):
+    """Each fixed B.Cu line runs up from J3; cut its top end back to the highest via or track joint of its net
+    on that line, so no open stub is left."""
+    n = 0
+    for t in list(b.GetTracks()):
+        if t.GetClass() != "PCB_TRACK" or t.GetLayerName() != "B.Cu" or not t.IsLocked():
+            continue
+        net = str(t.GetNetname())
+        if not net.startswith("L") and net != "+5V":
+            continue
+        s_, e = t.GetStart(), t.GetEnd()
+        if s_.x != e.x:
+            continue
+        top, bot = (s_, e) if s_.y < e.y else (e, s_)
+        tid = t.m_Uuid.AsString()
+        ys = []
+        for o in b.GetTracks():
+            if o.m_Uuid.AsString() == tid or str(o.GetNetname()) != net:   # never `is`: pcbnew wraps anew
+                continue
+            if o.GetClass() != "PCB_VIA" and o.GetLayerName() != "B.Cu":
+                continue            # only a via or B.Cu copper joins the line
+            for p in ([o.GetPosition()] if o.GetClass() == "PCB_VIA" else [o.GetStart(), o.GetEnd()]):
+                if abs(p.x - top.x) < 20000 and top.y <= p.y < bot.y:
+                    ys.append(p.y)
+        if not ys:
+            b.Remove(t)
+            n += 1
+            continue
+        newtop = pcbnew.VECTOR2I(top.x, min(ys))
+        if s_.y < e.y:
+            t.SetStart(newtop)
+        else:
+            t.SetEnd(newtop)
+        n += 1
+    return n
+
+
 STAGES = None   # filled in main from the board's nets
 
 
@@ -661,6 +715,8 @@ def main():
             if f:
                 fails[net] = f
         print("\n".join(log[-len(ns) * 3:]), flush=True)
+    trimmed = trim_lines(b)
+    log.append(f"trim: {trimmed} lines shortened to their topmost connection")
     filler = pcbnew.ZONE_FILLER(b)
     filler.Fill(b.Zones())
     pcbnew.SaveBoard(str(OUT), b)

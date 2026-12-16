@@ -474,3 +474,17 @@ in about ten runs; what made the difference, in order of effect:
   A board of this size (about 70 connections) routes in about 10 minutes in pure Python.
 - Reference copy of the router: `references/code/route_a1200kbd.py` (stubs, cluster joiner, DRC-driven dangling
   cleanup, per-stage layer costs).
+- **Follow-up, same board (2026-12-16), when the pass-through became a one-connector board:**
+  - **Never compare pcbnew items with `is`.** pcbnew returns a new Python wrapper on every access, so `o is t`
+    is always false. A line-trim pass counted each line's own end as a joint and trimmed nothing (29 dangling
+    stubs). Compare `item.m_Uuid.AsString()`.
+  - **Trimming a fixed line can turn a T into a 90.** If a route joins a fixed line sideways on the line's own
+    layer and the line is then cut back to that joint, the T becomes an L: a 90-degree bend (check_board caught
+    it). Make nets with fixed lines join them only by a via onto the line (block moves on that layer for those
+    nets), and trim to vias only.
+  - **Keep vias clear of their own net's plated pads too.** A via 1.1 mm from its own 1.6 mm THT pad left a
+    0.079 mm copper neck (DRC connection_width). Mark own plated pads in the via mask with via radius + clearance.
+  - **Keep top-layer tracks out from under a connector housing.** Without it, a fan-out ran under the FFC
+    connector's body between its two pad rows to reach the pin directly, with a staircase.
+  - A connection logged as failed from one side can still be closed later from the other side when nets are
+    joined by clusters. Take the final failure count from DRC's unconnected items, not from the router's log.
