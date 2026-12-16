@@ -434,3 +434,43 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   counts, DRC, copper hash) on our own router.
 - The KiCad IPC API needs a running KiCad window until KiCad 11, and KiCad 11 plans to drop the `pcbnew` Python
   module. Plan the router's move before upgrading.
+
+### Small dense boards with a sequential 45-degree A* (a1200kbd ribbon adapter, 2026-12-16)
+A 51 x 44 mm, 4-layer pass-through board: 31 fixed lines on B.Cu, two LFCSP-32 crosspoint chips tapping 29 of them,
+In1 = GND plane, In2 = rows and power. Sequential A* (no negotiation) went from 25 failures to 0 with DRC clean
+in about ten runs; what made the difference, in order of effect:
+- **Topology beat every router setting.** Two chips side by side that both need the same 6 rows put six long In2
+  traces exactly where the second chip's control pins had to escape (25 failing). Stacking the chips with their
+  shared side facing the shared lines let the board's own fixed copper (the B.Cu lines) join the two chips; every
+  row became two short hops. Before tuning costs, ask whether fixed copper can carry the shared nets.
+- **Fixed escape stubs before any routing, with nested lengths.** Without stubs the first fan-out route ran along
+  the tips of its neighbours' pins and sealed them in (the boxed pads then failed after about 50 expansions; a
+  pad that fails in < 100 expansions is boxed, not far). Rule that worked: a straight locked stub out of every
+  QFN pad; on a side whose traces all fan one way, the pin nearest the fan's end gets the shortest stub and each
+  next pin STUB_STEP longer (0.85 mm + 0.30 mm x rank at 0.5 mm pitch), so the 45-degree diagonals nest. Then route
+  innermost (shortest reach) first. Routes start at the stub tip in the stub's direction (A* start state with a
+  direction and a full run count), and no later route may END on an unused stub tip: arrival direction is
+  unconstrained, and one did, giving a 180-degree "acute" at the tip.
+- **Dog-bone vias must be snapped to free columns.** On a board with fixed parallel lines, another net's via fits
+  only midway between two lines (here line_x + 0.625 at 1.25 mm pitch). Placing escape vias at a fixed stub length
+  shorted them onto lines (DRC: shorting_items). Compute via columns from the fixed copper.
+- **Fine-pitch numbers (0.5 mm QFN, 0.6/0.3 mm vias):** parallel 45-degree fan-out needs centre spacing
+  0.5/sqrt(2) = 0.354 mm; 0.15 mm track + 0.15 mm clearance needs 0.355 and fails by 1 um. A track passing between
+  two staggered 0.6 mm vias on 0.5 mm pins needs via r + clearance + track/2 <= 0.5: 0.127 mm track with 0.13 mm
+  clearance (0.4935) works, 0.15 mm does not. Stubs are drawn at signal width even on power nets (a 0.3 mm GND stub
+  beside a 0.6 mm via failed clearance). Set the board's min connection width to the real signal width.
+- **Stage order and per-stage layer cost.** Corridor groups first (rows held on In2 by F.Cu cost 3 in that stage;
+  taps held on F.Cu by In2 cost 3), then the plane net (any via joins the plane, but it needs a via spot next to
+  each pad: routing it last left a decoupling cap's GND pad walled in by the bus), then bus, then power.
+- **Join nets by KiCad connectivity clusters**, not pad by pad: BuildConnectivity + GetConnectedItems give the
+  pieces; join the piece holding an unused stub tip to the nearest piece without one, until one piece is left
+  (plane net: until every piece holds a via or a plated hole). Works for pads, stubs, fixed lines and escape vias
+  alike.
+- **Dangling cleanup from DRC's JSON.** `kicad-cli pcb drc --format json` lists via_dangling / track_dangling
+  items with their uuid; delete those, re-run DRC, undo the round if unconnected_items grew, repeat until none.
+  It removed unused dog-bone vias and the stub left behind by one.
+- **Python A* limits.** With a direction and run-length in the state, a 15 mm route can pass 3 million expansions.
+  Weighted A* (heuristic x 1.3) and stubs that fix the start direction brought every route here well under that.
+  A board of this size (about 70 connections) routes in about 10 minutes in pure Python.
+- Reference copy of the router: `references/code/route_a1200kbd.py` (stubs, cluster joiner, DRC-driven dangling
+  cleanup, per-stage layer costs).
