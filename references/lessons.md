@@ -388,6 +388,8 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   - A local spread of that cluster (variant A2: escape rings of 2 mm round the two transceivers and 1.5 mm round
     the flashes and the buffer, nothing else changed) took the area's smoke test from 6 failing to 1, with vias +0.8%.
   - A local spread is cheap and keeps the rest of the board's results. Prefer it to a whole-board re-place.
+  - The full run confirmed it (lenice d40 against d36, same router settings): 37 against 48 unrouted, vias +1.6%.
+    The smoke test of the cluster's area ranked it right.
 - **Last-mile rip-up plus the per-net via optimiser** was the best combination in smoke tests. The two are
   complementary: last-mile clears the leftovers, and the via optimiser then removes 10-15% of vias without losing
   a connection.
