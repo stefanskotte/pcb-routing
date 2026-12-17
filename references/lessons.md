@@ -481,7 +481,8 @@ back, to series resistors by the source). No coupled search; a stage of its own 
   could not route at all.
 - **Full-board result:** routed in its own frozen stage after the clocks, the four pairs went from up to 15.9 mm
   skew (d41, routed with everything else) to 0.7-2.0 mm, and the board was no more congested for it: 317 nets in
-  conflict at negotiation round 7 against 355 without the stage (d42 vs d41, same settings).
+  conflict at negotiation round 7 against 355 without the stage (d42 vs d41, same settings); by round 23 the two
+  were level (232 vs 222), so the stage costs about nothing in congestion.
 
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each

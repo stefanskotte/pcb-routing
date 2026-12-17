@@ -270,9 +270,10 @@ Report the segments and bends per net before and after cleanup.
   - Rank placement changes with a window smoke (minutes to a few hours), never a full run: the smoke ranked the A2
     spread right (full runs later 37 vs 48) and rejected a spread at a cell of long pass-through airlines (+7 %
     vias, no gain), each saving a day and a half.
-  - Watch a full run at an early, equal round against the previous run (nets in conflict at round 5-10). lenice
-    d42 had 317 at round 7 against d41's 355: the run is on track. A run clearly worse at equal depth can be
-    stopped a day early (as d38/d39 were).
+  - Watch a full run at equal rounds against the previous run, but don't trust an early lead: lenice d42 led d41
+    at round 7 (317 vs 355 nets in conflict) and was level-to-worse by round 23 (232 vs 222). Early rounds only
+    show a run that is clearly broken; stop one that is far worse at equal depth (as d38/d39 were), otherwise
+    judge at the plateau.
   - Learn on a saved state (`--from-negotiated`, `--from-board --close`) rather than a fresh run: last-mile and
     clean-up experiments then cost hours, not days.
   - Only one long run of yours at a time on a shared machine; two at once slowed both.
