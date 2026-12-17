@@ -449,6 +449,32 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   10. Also moving the non-decoupling capacitors gave 7 unrouted and about 6% more vias, with about half as many
   parts on the back (458 → 245). Measure each top-side batch with the same smoke test before committing to it.
 
+### Differential pairs with a sequential 45-degree A* (lenice 5R11, 2026-12-17)
+Rule to meet: each TMDS pair's two lines on the same layers, the same via count, at most 5 mm skew (four pairs,
+about 80 mm each, from an HDMI-A receptacle's 0.5 mm-pitch single pin row, with its ESD part under it on the
+back, to series resistors by the source). No coupled search; a stage of its own right after the clocks, frozen.
+- **The attraction:** a cost on every grid point the partner's routed copper is not next to (a penalty, since A*
+  needs no negative costs; 1.0 extra per mm). On a toy board the second line ran beside the first for 97 % of its
+  length. On the real board that search often hit its expansion cap, so a plain route must stand behind it.
+- **Do not raise the heuristic weight to cure the cap.** At weight x2 every pair reached, but the second line
+  ran its own way (0-20 % beside the first).
+- **The first line walls in the second's pin.** Routed whole, the first line's link from its pin to the ESD pad
+  crossed just over the partner's pin (0.5 mm pitch, one row), and the partner could no longer leave it. A
+  history-cost guard round the partner's pads did not help: at 0.4 mm it was crossed just outside; at 1.3 mm the
+  first line's own exit through the guard blew its search cap. What helped: route both lines' short links (pin
+  to ESD pad) before either long run.
+- **No one recipe fits every pair.** Eight tries a pair (which line first; short links first or the line whole
+  with a greedier second search; the second line's via cost 6 or 30), each lengthened if only the skew is over,
+  and the best kept. Then the stage again in another pair order if a pair still misses: in order CK, D0, D1, D2 one
+  pair was a via off; with D0 first all four met the rule. Skews 0.7-2.0 mm, 382 s for the stage.
+- **Skew by 45-degree bumps:** out 45, up, 45 along, back, on the short line's longest straight segment, each
+  checked for clearance; tops, sides and the runs either side at least 1.02 mm so no staircase forms. Up to 13 mm
+  added on one line.
+- **A 1 mm minimum run between turns on the pair lines** (as on the clocks) did better than 0.51 mm (1 pair off
+  the rule against 3), and needs no straighten of the second line, which would pull it off the first.
+- **Routing everything's short links first, stage-wide, was worse:** the connector area filled up and one line
+  could not route at all.
+
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
   route on their own, rip the other nets' copper in a box around one failed connection. Route the failed one
