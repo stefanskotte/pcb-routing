@@ -35,6 +35,7 @@ In the owner's words:
 - "route in clean 45-degree steps only, never small (< 45 degree) bends along the way" (insanemembrane)
 - "no Freerouting, handroute to same standard" (webadf rev D)
 - "I think we should try to make the skill able to route the last connections too, the goal was always to make this skill do it - even if it took many hours." (lenice, 2026-12-18). The skill's tools must close a board to 0 unrouted on their own: no hand routing, and no per-connection hand-placed geometry. Close leftovers with general, deterministic algorithms in the router (wider rip-up, shoving, layer swaps, scripted part nudges within the placement rules), tuned per board by parameters only. Long run times are acceptable.
+- "point is that we end up with a skill that can route fairly advanced boards by itself and simpler ones, reasonably quick too. Think the wifirom, wififloppy and friends territory." (2026-12-18). Target: a 6-layer, ~700-net board fully routed unattended, even if it takes days; a small 2-4 layer adapter board (an RP2350 plus flash, level shifters and one or two connectors) fully routed in minutes to an hour. Size run settings to the board: stages, rounds and rip-up effort scale with net count and congestion; don't run a large board's recipe on a small one.
 
 A finished board, measured on the whole board including fan-out copper:
 
