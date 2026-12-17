@@ -295,6 +295,11 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   save. If the owner has uncommitted edits in `.kicad_pro`, leave that entry out of the commit (lenice 5R9,
   2026-12-14): the merge then goes through without touching their file, and KiCad adds the entry back when they
   next save.
+  - Better, once the owner agrees to a commit (lenice 5R11, 2026-12-17): commit exactly the generator's output
+    through the index, leaving their working copy alone: `git hash-object -w <regenerated file>`, then
+    `git update-index --cacheinfo 100644,<blob>,<path>`, then commit. Their file there held a KiCad 10 settings
+    upgrade and no new sheet, so committing it as it was would still have failed the regeneration test; the
+    index route made the test pass in one step with no xfail.
 - Agents in a worktree sandbox could not write to the main checkout or run git outside the worktree. Have them
   write the report inside the worktree, then copy it across and lift their lessons into the skill yourself.
 
@@ -474,6 +479,9 @@ back, to series resistors by the source). No coupled search; a stage of its own 
   the rule against 3), and needs no straighten of the second line, which would pull it off the first.
 - **Routing everything's short links first, stage-wide, was worse:** the connector area filled up and one line
   could not route at all.
+- **Full-board result:** routed in its own frozen stage after the clocks, the four pairs went from up to 15.9 mm
+  skew (d41, routed with everything else) to 0.7-2.0 mm, and the board was no more congested for it: 317 nets in
+  conflict at negotiation round 7 against 355 without the stage (d42 vs d41, same settings).
 
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each

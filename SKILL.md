@@ -261,6 +261,23 @@ Report the segments and bends per net before and after cleanup.
 - Stopping rule for iterative rounds: stop after two rounds in a row that each clear less than 10% of what remains.
 - Keep scratch boards outside the repo (for example `~/.cache/<project>/route/<run>/`). Commit only the finished board.
 - Record every run as a row in the board's routing notes (change, result), and every rule decision with its reason.
+- **Saving machine time** (a full run of a ~700-net 6-layer board took 33-36 h on a shared 10-CPU machine;
+  owner, 2026-12-17: findings "especially things that can save time"):
+  - Settle everything that changes routing order (new frozen stages, net classes, pair rules) before a full run.
+    Run every rule test that will gate the board (pair skew, class reach to fine-pitch pins) on a window smoke
+    first. lenice d41 spent 35 h and then failed the TMDS pair rule; a pair stage changes the routing order, so
+    d41 could not be patched and d42 had to start fresh.
+  - Rank placement changes with a window smoke (minutes to a few hours), never a full run: the smoke ranked the A2
+    spread right (full runs later 37 vs 48) and rejected a spread at a cell of long pass-through airlines (+7 %
+    vias, no gain), each saving a day and a half.
+  - Watch a full run at an early, equal round against the previous run (nets in conflict at round 5-10). lenice
+    d42 had 317 at round 7 against d41's 355: the run is on track. A run clearly worse at equal depth can be
+    stopped a day early (as d38/d39 were).
+  - Learn on a saved state (`--from-negotiated`, `--from-board --close`) rather than a fresh run: last-mile and
+    clean-up experiments then cost hours, not days.
+  - Only one long run of yours at a time on a shared machine; two at once slowed both.
+  - Fold a task review's findings into the next task when it edits the same files; a separate fix round would
+    collide with it, and the next task's review re-checks them.
 
 ---
 
