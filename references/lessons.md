@@ -338,6 +338,9 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   They were accepted to earlier rules. Ask the owner before re-routing one.
 
 ### Watching long runs (lenice, 2026-12-13)
+- Wait on a job that exits when the runs finish (an `until` loop on the run's exit marker), not on a watcher
+  with a time limit. On lenice a 30-minute watcher expired before the smoke runs it watched had finished, and
+  the results then sat unread for several hours (2026-12-13).
 - Every long phase logs a progress line at least every few minutes, with the elapsed time: each negotiation
   round, each N nets of a via optimiser, each last-mile try. On lenice, a via-optimiser smoke run wrote nothing
   for over 30 minutes, so nobody could tell whether it was still working.
