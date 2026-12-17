@@ -34,6 +34,7 @@ In the owner's words:
 - "stick to 45deg turns in all cases where possible, dont make multiple <45deg to make a turn" (ralice)
 - "route in clean 45-degree steps only, never small (< 45 degree) bends along the way" (insanemembrane)
 - "no Freerouting, handroute to same standard" (webadf rev D)
+- "I think we should try to make the skill able to route the last connections too, the goal was always to make this skill do it - even if it took many hours." (lenice, 2026-12-18). The skill's tools must close a board to 0 unrouted on their own: no hand routing, and no per-connection hand-placed geometry. Close leftovers with general, deterministic algorithms in the router (wider rip-up, shoving, layer swaps, scripted part nudges within the placement rules), tuned per board by parameters only. Long run times are acceptable.
 
 A finished board, measured on the whole board including fan-out copper:
 
