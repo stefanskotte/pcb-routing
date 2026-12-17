@@ -85,6 +85,13 @@ class LeftoverGrid(unittest.TestCase):
         self.assertEqual(cells[0], ((80, 80), ['D9', 'D10']))
         self.assertEqual(cells[1], ((150, 20), ['A1']))
 
+    def test_median_airline_per_cell(self):
+        import leftover_grid
+        rows = leftover_grid.leftovers(self.report(), lengths=True)
+        air = leftover_grid.cell_airlines(rows, 10)
+        self.assertAlmostEqual(air[(80, 80)], (32 ** 0.5 + 8 ** 0.5) / 2)
+        self.assertAlmostEqual(air[(150, 20)], 8 ** 0.5)
+
     def test_reads_a_json_report(self):
         import leftover_grid
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:

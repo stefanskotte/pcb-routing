@@ -10,14 +10,21 @@ is binned by the midpoint of its two ends.  The cells holding the most leftovers
 
 A cluster (several leftovers in one or two cells) is a placement problem: spread that spot locally, rank the
 spread against the old placement with the same smoke test, and only then run the whole board again.
+
+Each cell also shows the median airline (the straight distance between a leftover's two ends).  A cell whose
+leftovers are long airlines (over three cells) only has their midpoints in it: that is traffic passing through,
+not a crowded spot, and a spread there does little (lenice 5R11: 15 leftovers, median airline 54 mm; escape rings
+there gave the same window smoke with 7 % more vias).
 Plain Python; reads only.
 """
 import argparse
 import collections
 import json
+import math
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -46,8 +53,9 @@ def net_of(desc):
     return m.group(1) if m else '?'
 
 
-def leftovers(report):
-    """[(x, y, net)] for every unconnected item, at the midpoint of its ends (mm)."""
+def leftovers(report, lengths=False):
+    """[(x, y, net)] for every unconnected item, at the midpoint of its ends (mm); with `lengths`,
+    [(x, y, net, airline mm)]."""
     rows = []
     for item in report.get('unconnected_items', []):
         ends = [i for i in item.get('items', []) if 'pos' in i]
@@ -55,15 +63,27 @@ def leftovers(report):
             continue
         x = sum(e['pos']['x'] for e in ends) / len(ends)
         y = sum(e['pos']['y'] for e in ends) / len(ends)
-        rows.append((x, y, net_of(ends[0].get('description'))))
+        row = (x, y, net_of(ends[0].get('description')))
+        if lengths:
+            row += (max((math.dist((a['pos']['x'], a['pos']['y']), (b['pos']['x'], b['pos']['y']))
+                         for a in ends for b in ends), default=0.0),)
+        rows.append(row)
     return rows
 
 
 def bin_cells(rows, grid):
     cells = collections.defaultdict(list)
-    for x, y, net in rows:
+    for x, y, net, *_ in rows:
         cells[(int(x // grid) * grid, int(y // grid) * grid)].append(net)
     return sorted(cells.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+
+
+def cell_airlines(rows, grid):
+    """{cell: median airline (mm)} for rows from leftovers(..., lengths=True)."""
+    cells = collections.defaultdict(list)
+    for x, y, _, length in rows:
+        cells[(int(x // grid) * grid, int(y // grid) * grid)].append(length)
+    return {c: statistics.median(v) for c, v in cells.items()}
 
 
 def main(argv=None):
@@ -77,11 +97,13 @@ def main(argv=None):
             report = json.load(f)
     else:
         report = drc_report(a.source)
-    rows = leftovers(report)
+    rows = leftovers(report, lengths=True)
     cells = bin_cells(rows, a.grid)
-    print(f'{len(rows)} unconnected in {len(cells)} cells of {a.grid:g} mm')
+    air = cell_airlines(rows, a.grid)
+    print(f'{len(rows)} unconnected in {len(cells)} cells of {a.grid:g} mm (cell, count, median airline, nets)')
     for (x, y), nets in cells[:a.top]:
-        print(f'  ({x:g}, {y:g})  {len(nets):3d}  {", ".join(sorted(set(nets)))}')
+        note = '  (passing through)' if air[(x, y)] > 3 * a.grid else ''
+        print(f'  ({x:g}, {y:g})  {len(nets):3d}  {air[(x, y)]:6.1f} mm  {", ".join(sorted(set(nets)))}{note}')
     return cells
 
 

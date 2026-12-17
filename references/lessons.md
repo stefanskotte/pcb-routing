@@ -70,6 +70,12 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
 - **Pinned lists must be two-way:** fail on a new item and on a pinned item that is gone, so the list cannot go stale.
 - **Rebuild equals committed.** webadf rev D's build script rebuilds the board with 0 of 4081 items different;
   ralice's board is byte-identical every run. A cleanup run a second time must change nothing.
+- **Compare a rebuild with what is committed, not with the working copy** (lenice 5R11, 2026-12-17). The
+  regeneration test read every file under `hardware/`. It failed on the owner's open-in-KiCad state: `.history/`,
+  `.DS_Store` and an edited `.kicad_pro`. Agents must not stage or revert those files. Read the tracked files from
+  the index instead (`git ls-files`, `git show :path`).
+  - A committed file that is truly stale (there, a `.kicad_pro` kept without the new sheet) is then an xfail whose
+    reason states its exit condition, not a red test that hides others.
 - **Class widths by script** (webadf `widths.py`): below-class only for named exceptions, above-class recorded.
 - **Unit-test the geometry** (trackgeom cases: jogs, hairpins, T-junctions) separately from the slow board tests.
 - **Test the rule the router enforces, not only trackgeom's list.** lenice review: two 45-degree turns the same way
@@ -220,6 +226,18 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   unrouted, and it would have stayed so after a day's run. A second class for clocks on fine-pitch pins (signal
   width and clearance, still routed first, frozen, 1 mm between turns) routed it at 29.4 mm with 3 vias. Route the
   clock stage on its own on every new placement (seconds) before starting a full run.
+
+### Finding a spot for one tall part in a proven placement (lenice 5R11, 2026-12-17)
+- A 16 mm header (J1502, USB 2 x 5) had to go "near the USB block, cable to the I/O shield". It may not stand in
+  the accelerator keep-out (10 mm height) or under a Zorro card (7.5 mm). That leaves only edge strips.
+- The method: lift the part, then test every spot of a 0.5 mm grid in the strips, in all rotations, with the
+  placer's own legality test. Drop the spots inside an owner keep-out (port bands, hole rings). Then sort what is
+  left by what blocks it: small liftable parts, or ICs, fixed and annealed connectors.
+- On lenice: 9710 spots clear of the owner keep-outs, 63 legal, all on the front edge. Every spot nearer the
+  USB block needed an IC (Paula DIP-48, an LF347, the USB IC) or another header moved. The part stayed on the front
+  edge, with its cable path measured (about 187 mm round the keep-out) and recorded as a waiver.
+- Set "near" targets for tall parts from this scan, not from a guess: the target that 5R10 gave was blocked by a
+  22-pin socket.
 
 ### Schematic changes ahead of a re-layout (lenice, 2026-12-12)
 - KiCad treats a reference ending in a letter (RN100A) as unannotated and warns on every netlist export. Name
@@ -393,6 +411,17 @@ Rev E was routed by hand to the older rules and passed every check it had. Measu
   - A local spread is cheap and keeps the rest of the board's results. Prefer it to a whole-board re-place.
   - The full run confirmed it (lenice d40 against d36, same router settings): 37 against 48 unrouted, vias +1.6%.
     The smoke test of the cluster's area ranked it right.
+- **A cell full of midpoints is not always a crowded spot (lenice 5R11, 2026-12-17).** d41 left 15 of 48 in the
+  30 mm cell x 90-120, y 90-120. Their median airline was 70 mm: long connections whose midpoints only fall there.
+  - Escape rings round the parts there with leftover pins (variant A2HS: the CPU socket 1 mm, a TSSOP 0.3 mm) moved
+    8 small parts.
+  - The window smoke with d37's settings gave 0 failing for both A2H and A2HS, but A2HS had 7 % more vias (452 against
+    422) and more nets still in conflict after negotiation (13 against 3). Not kept.
+  - A window smoke routes only the nets with a pad inside, so it cannot load traffic that passes through.
+  - Check the airline lengths first: `scripts/leftover_grid.py` prints each cell's median airline and marks a cell
+    "passing through" when it is over three cells long.
+  - Rings round a socket's neighbours can also take the pads of a DIP socket next to them. The placer then finds no
+    legal spot for that socket: U899 with any ring on U105, U507 or U509.
 - **Last-mile rip-up plus the per-net via optimiser** was the best combination in smoke tests. The two are
   complementary: last-mile clears the leftovers, and the via optimiser then removes 10-15% of vias without losing
   a connection.

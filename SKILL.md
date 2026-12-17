@@ -15,7 +15,7 @@ needs another project's checkout. Numbers from past boards are examples.
 | `scripts/trackgeom.py`, `kicad_board.py`, `test_tools.py` | the geometry rules, the board reader, the tools' tests |
 | `references/lessons.md` | what past boards taught; read it before placement, a router run or a cleanup |
 | `references/freerouting.md` | Freerouting's traps, if it is ever used again |
-| `scripts/leftover_grid.py` | maps a board's unrouted connections on a grid (default 10 mm), to find placement clusters; plain Python plus kicad-cli |
+| `scripts/leftover_grid.py` | maps a board's unrouted connections on a grid (default 10 mm), with each cell's median airline, to find placement clusters (and tell them from traffic passing through); plain Python plus kicad-cli |
 | `references/code/` | copies of the A* routers and cleanup passes, to adapt; `grid_route_lenice.py` has negotiation with a plateau stop, exact resume (history saved), last-mile rip-up and the per-net via optimiser; `place_lenice.py` has the local placement mode for adding a block |
 
 **Start here**
@@ -112,7 +112,9 @@ can share it. A project that needs it in its own tests copies `scripts/` and nam
 5. **If leftovers remain, look at placement, not the router.**
    1. Run `scripts/leftover_grid.py` on the result.
    2. If the leftovers cluster in one or two cells, build a placement variant that spreads only that spot: an escape
-      ring of 1.5-2 mm round the crowded parts, more via room, and decaps allowed onto the other side.
+      ring of 1.5-2 mm round the crowded parts, more via room, and decaps allowed onto the other side. First check
+      the cell's median airline: a cell whose leftovers are long airlines (marked "passing through") is not a
+      crowded spot, and a spread there did not help (lenice 5R11).
    3. Rank it against the current placement with a smoke test of that area: last-mile plus via optimiser, the
       same window and the same starting state.
    4. Run the whole board again only if the variant is clearly better, meaning fewer failing with vias within +5%.
