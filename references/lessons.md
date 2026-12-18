@@ -484,6 +484,25 @@ back, to series resistors by the source). No coupled search; a stage of its own 
   conflict at negotiation round 7 against 355 without the stage (d42 vs d41, same settings); by round 23 the two
   were level (232 vs 222), so the stage costs about nothing in congestion.
 
+### Closing the last connections: regional negotiation does not work (lenice 5R11, 2026-12-18)
+Owner, 2026-12-18: the router itself must close the board ("make this skill do it - even if it took many hours").
+- **Regional negotiation failed twice on d41's 48 leftovers.** It ripped the nets round an open connection and
+  negotiated them again, kept only on a gain.
+  - Ripping every net in a 3 mm box round A20's open airline (70 nets), then 10 rounds: 3.6 h, 48 -> 150 open,
+    undone.
+  - Negotiating only the 12 open nets grouped in that box: 3.3 h, 48 -> 141, undone.
+  - The other boxes held 133-580 nets: the open airlines are long.
+- **Why (one round, 4 min of negotiation, measured):** at the first round's cheap rip cost (0.6 per point) the 12
+  open nets tunnel through 84 other nets. Few rounds cannot clear that much conflict. The settle step then rips the
+  later net of each conflict, and its clean re-route fails: 27 nets newly open, 11 with no copper at all. The opens
+  are real failures, not conflicts counted as open. On a congested board, regional negotiation is the global
+  problem again.
+- **The safe shape is last-mile's:** an expensive crossing (rip cost 3.0), a cap on the nets ripped (16), and a try
+  kept only if the open count falls. Escalate that shape (bigger boxes, blocker chains, several open nets in one
+  try) rather than negotiating.
+- **Find the cause on one try with one round before a second long run:** a 30-minute replay with per-net output
+  showed what two runs of 3-4 h did not.
+
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
   route on their own, rip the other nets' copper in a box around one failed connection. Route the failed one
