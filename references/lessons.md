@@ -503,6 +503,18 @@ Owner, 2026-12-18: the router itself must close the board ("make this skill do i
 - **Find the cause on one try with one round before a second long run:** a 30-minute replay with per-net output
   showed what two runs of 3-4 h did not.
 
+### Closing the last connections: raise the search caps first (lenice 5R11, 2026-12-18)
+- **Many leftovers are search-limited, not blocked.** d41 left 48 open after its own last-mile. On four of its
+  nets the last-mile "crossed" try was rerun with larger expansion caps: rip-search windows 5/15/40 mm at
+  4M/16M/100M (default 2M/8M/20M), and a clean 60 mm window at 100M.
+  - Three of the four closed: _INDEX 3 -> 0 and XRDY 3 -> 0 with no other net ripped, _STEP 3 -> 0 with 2 ripped.
+  - 48 -> 39 open in 50 min, DRC 0 errors.
+  - The same nets with default caps but bigger boxes, group tries and blocker chains: one closed in 1.8 h.
+- Long airlines (median about 60 mm here) need searches that the default caps cut off. Raise the caps before
+  ripping more copper. Caps are parameters (`RIP_WINDOWS`, `LAST_MILE_WINDOWS`), so this is board tuning, not new
+  code.
+- Use `CLOSE_ONLY` (named nets) to try settings on a few leftovers in under an hour before a whole-board pass.
+
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
   route on their own, rip the other nets' copper in a box around one failed connection. Route the failed one
