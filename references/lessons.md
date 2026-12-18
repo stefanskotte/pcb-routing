@@ -515,6 +515,18 @@ Owner, 2026-12-18: the router itself must close the board ("make this skill do i
   code.
 - Use `CLOSE_ONLY` (named nets) to try settings on a few leftovers in under an hour before a whole-board pass.
 
+### Closing the last connections: cheap tries on every net before dear tries on any (lenice 5R11, 2026-12-18)
+- **Order the escalation by try, not by net.** The first whole-board close on d42 (50 open) gave each net its full
+  ladder before moving on. Its first net (an HSTX stub) failed every rung, and each was undone:
+  - crossed try at 1x, 5x and 25x caps, 1 -> 2 open each;
+  - 1 mm box rip (18 nets), 1 -> 5 in 53 min;
+  - 3 mm box rip (32 nets), 1 -> 13 in 2.1 h.
+  - After 8 h no other net had had even the cheap crossed try that closed 3 of 4 nets in the smoke above.
+- Run each tier across all open nets before the next, dearer tier (lenice `LAST_MILE_TIERED`). Big box rips come
+  last, so one hard net can no longer use up the night.
+- Big box rips on a dense board mostly make things worse (1 -> 5, 1 -> 13 above). Keep them as the last tier, with
+  the keep-only-gains gate.
+
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
   route on their own, rip the other nets' copper in a box around one failed connection. Route the failed one
