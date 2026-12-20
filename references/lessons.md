@@ -531,6 +531,12 @@ Owner, 2026-12-18: the router itself must close the board ("make this skill do i
   - at 5x: 2 kept (BFC0, _RDY);
   - at 25x: 0 kept in about 9 h, every try worse and undone (e.g. 1 -> 4, 1 -> 2).
   - On this board, scaling past 5x buys nothing; use caps of (1, 5) and save the time for the next tier.
+  - Then the 1 mm box tier: 25-33 nets ripped a try, about 1 h each, every try worse and undone (ICE6 4 -> 16,
+    HDMI_G1 1 -> 12). With blocker chains on (depth 2), a box rip cascades.
+  - Total: 9 tries kept, about 50 -> 35 open, all in the first 16 h; nothing in the next 24 h. Stopped at 40 h.
+- **A close run that saves its board only at the end loses its gains when stopped.** A deterministic replay brings
+  them back (same order, same results), but it costs the hours again. Either checkpoint the board after each gain,
+  or drop the tiers that measure no gain before the run.
 
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
