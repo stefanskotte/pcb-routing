@@ -611,3 +611,16 @@ in about ten runs; what made the difference, in order of effect:
     connector's body between its two pad rows to reach the pin directly, with a staircase.
   - A connection logged as failed from one side can still be closed later from the other side when nets are
     joined by clusters. Take the final failure count from DRC's unconnected items, not from the router's log.
+
+### Swapping a part for one JLC can assemble, without touching copper (a1200kbd ribbon adapter, 2026-12-21)
+- Before re-laying out for an assembly-friendly part, look for a footprint-compatible clone in JLC/LCSC stock. Their
+  parts index answers from a script: `https://jlcsearch.tscircuit.com/api/search?q=<words>&limit=40` (JSON: lcsc,
+  mfr, package, stock, price, description). a1200kbd: a Molex 52044-3245 (1.25 mm 32-way through-hole FFC, not
+  stocked) had a JUSHUO AFC25-S32WCC-00 (C395296, 775 in stock, $0.28) with the same hole pattern; there was no
+  1.25 mm 32-way SMD part at all, so "make it SMD" would have meant a new footprint and a re-route for nothing.
+- Compare against the drawing: pitch, row spacing and stagger, which row holds pin 1, drill, contact side (top or
+  bottom) and cable thickness. The body outline may differ; only the holes and the entry side must match.
+- Change only the value and LCSC fields in the generator and re-run the whole pipeline. A deterministic router then
+  proves the copper is unchanged: same copper hash (6a46c8e4...), DRC 0/0, checker PASS (about 15 min of routing).
+- JLC Economic PCBA hand-solders through-hole parts on the top side for a per-joint fee, so a THT connector does not
+  force Standard PCBA. Its CPL position is the footprint origin; have them confirm placement.
