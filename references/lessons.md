@@ -537,6 +537,8 @@ Owner, 2026-12-18: the router itself must close the board ("make this skill do i
 - **A close run that saves its board only at the end loses its gains when stopped.** A deterministic replay brings
   them back (same order, same results), but it costs the hours again. Either checkpoint the board after each gain,
   or drop the tiers that measure no gain before the run.
+  - lenice now does the first: `--close` writes `checkpoint.kicad_pcb` (temporary file, then rename) after every
+    kept gain, and a stopped run resumes with `--from-board --close` on it.
 
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
