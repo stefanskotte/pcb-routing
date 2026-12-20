@@ -526,6 +526,11 @@ Owner, 2026-12-18: the router itself must close the board ("make this skill do i
   last, so one hard net can no longer use up the night.
 - Big box rips on a dense board mostly make things worse (1 -> 5, 1 -> 13 above). Keep them as the last tier, with
   the keep-only-gains gate.
+- **Measured with tiering on (d42-close2, 50 open at start):**
+  - crossed try at 1x caps: 7 kept in about 10 h;
+  - at 5x: 2 kept (BFC0, _RDY);
+  - at 25x: 0 kept in about 9 h, every try worse and undone (e.g. 1 -> 4, 1 -> 2).
+  - On this board, scaling past 5x buys nothing; use caps of (1, 5) and save the time for the next tier.
 
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
