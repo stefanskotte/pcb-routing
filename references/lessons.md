@@ -564,6 +564,11 @@ On d42 (50 open on 37 nets), the run took about 25 min:
   - RN908_P3: 6.4 mm, 6 blockers.
 - The long corridors cross the board (100-210 mm) through 35-88 nets: congestion, not one bad spot.
 - Run the diagnosis before building a method, so the method is picked from the table.
+- **Moving the corridor's nets off it ("reserve" try, a layer swap or shove by re-routing) closed 0 of 6** short
+  leftovers on d42 in 76 min. It moved 4-8 nets each; the counts went 1 -> 1, 2 -> 3, 1 -> 6, 1 -> 5, 1 -> 6 and
+  1 -> 2, all undone. The moved nets found no other room. A few blockers on one layer does not mean room elsewhere:
+  round a fine-pitch QFN the other layers are full too. Check free capacity on the other layers before building a
+  move-the-blockers method.
 
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
