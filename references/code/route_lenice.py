@@ -1,4 +1,3 @@
-# Reference copy from ~/Devel/lenice/tools/route.py at 8d84343 (copied 2026-12-15; task 5R8 router code, review clean). Project-bound: adapt it, it does not run from here.
 #!/usr/bin/env python3
 """Route hardware/2000ATX.kicad_pcb.  Runs after tools/build_pcb.py.
 
@@ -72,6 +71,23 @@ FINE_POWER_NETS = ["+3V3_CIA", "+1V2_CIA",
 # the clocks to the Zorro slots.
 CLOCK_NETS = ["Net-(X1-OUT)", "Net-(U109-I0d)", "Net-(U109-Zc)", "AgnusCLK",
               "_EC1", "_EC3", "ECDAC", "E7M"]
+# Clock nets that end on a fine-pitch pin: routed like the clocks (first stage, frozen, 1 mm between turns) but at
+# signal width and clearance, since a 0.2 mm track with 0.3 mm clearance cannot reach a 0.4 mm-pitch QFN pin.
+# 5R9 review M7 / 5R10: HDMI_7M, the RP2350's XIN (U1600 pin 20) from Denise's 7M through U1602.
+FINE_CLOCK_NETS = ["/HDMI/HDMI_7M"]
+ALL_CLOCK_NETS = CLOCK_NETS + FINE_CLOCK_NETS
+# The TMDS pairs (5R10, 5R11): each pair's two lines on the same layers, with the same via count and at most
+# TMDS_SKEW_MM difference in length (283.75 Mb/s: far inside the skew budget).  Routed in their own stage right after
+# the clocks and frozen like them (controller ruling 5R11): the second line of a pair beside the first
+# (grid_route.route_pair), the shorter one lengthened with 45-degree bumps when the skew is still over.
+DIFF_PAIRS = [(f"/HDMI/HDMI_TMDS_{lane}_P", f"/HDMI/HDMI_TMDS_{lane}_N") for lane in ("CK", "D0", "D1", "D2")]
+TMDS_SKEW_MM = 5.0
+TMDS_MIN_RUN = 1.0            # mm between turns on the TMDS lines: no staircase can form, so the second line needs no
+                              # straighten (5R11 d42-dev: 0.51 left more pairs off the rule, 3 against 1)
+# The HSTX lines, RP2350 pin to its 270 R series resistor (5R10 review M4): stubs of 1-9 mm, checked only for being
+# short; the pair rule is the TMDS lines' (the connector side).
+HSTX_LINES = [f"/HDMI/HDMI_HSTX_{lane}_{pol}" for lane in ("CK", "D0", "D1", "D2") for pol in ("P", "N")]
+HSTX_MAX_MM = 10.0
 CLOCK_CLEARANCE = 0.3
 RAM_PARTS = ["U503", "U504", "U540", "U541"]
 ANALOG_NETS = ["AUDIO", "AUDIN", "AUDOUT", "FLTLEFT", "FLTRIGHT", "RAWLEFT", "RAWRIGHT",
@@ -100,7 +116,8 @@ def class_table(ram):
         ("Power", POWER_WIDTH, CLEARANCE, POWER_NETS),
         ("FinePower", FINE_POWER_WIDTH, CLEARANCE, FINE_POWER_NETS),
         ("Clock", 0.2, CLOCK_CLEARANCE, CLOCK_NETS),
-        ("Ram", 0.15, CLEARANCE, sorted(ram - set(CLOCK_NETS))),
+        ("FineClock", 0.15, CLEARANCE, FINE_CLOCK_NETS),
+        ("Ram", 0.15, CLEARANCE, sorted(ram - set(ALL_CLOCK_NETS))),
     ]
 
 
@@ -723,7 +740,8 @@ def net_rules(ram):
 def stages(board, router, ram):
     """[(stage name, [nets in routing order], freeze after)] and the plans of every net to route."""
     import grid_route
-    grid_route.MIN_RUN_NETS.update({net: CLOCK_MIN_RUN for net in CLOCK_NETS})
+    grid_route.MIN_RUN_NETS.update({net: CLOCK_MIN_RUN for net in ALL_CLOCK_NETS})
+    grid_route.MIN_RUN_NETS.update({net: TMDS_MIN_RUN for pair in DIFF_PAIRS for net in pair})
     by_net = {}
     for index, (_, net, _) in enumerate(router.pads):
         if net and not net.startswith("unconnected-") and net not in PLANE_NETS:
@@ -740,13 +758,61 @@ def stages(board, router, ram):
         ys = [router.pads[k][0].GetPosition().y for k in by_net[net]]
         return (max(xs) - min(xs) + max(ys) - min(ys)) / 1e6
 
-    clocks = [n for n in CLOCK_NETS if n in plans]
-    ram_order = sorted((n for n in ram if n in plans and n not in clocks), key=lambda n: (spread(n), n))
-    power = [n for n in POWER_NETS + FINE_POWER_NETS if n in plans]
-    done = set(clocks) | set(ram_order) | set(power)
-    rest = sorted((n for n in plans if n not in done), key=lambda n: (spread(n), n))
-    return [("critical", clocks, True), ("ram", ram_order, False), ("power", power, False),
-            ("rest", rest, False)], plans
+    return stage_lists(plans, ram, spread), plans
+
+
+def stage_lists(nets, ram, spread):
+    """[(stage name, [nets in routing order], freeze after)] for the nets to route (`nets`), the RAM nets and
+    `spread`(net), the key that orders the RAM and the rest stages (shortest first)."""
+    clocks = [n for n in ALL_CLOCK_NETS if n in nets]
+    # each pair's P then N, right after the clocks; a pair goes in whole or not at all (a board without the HDMI
+    # block has none)
+    tmds = [n for pair in DIFF_PAIRS if all(x in nets for x in pair) for n in pair]
+    ram_order = sorted((n for n in ram if n in nets and n not in clocks and n not in tmds),
+                       key=lambda n: (spread(n), n))
+    power = [n for n in POWER_NETS + FINE_POWER_NETS if n in nets]
+    done = set(clocks) | set(tmds) | set(ram_order) | set(power)
+    rest = sorted((n for n in nets if n not in done), key=lambda n: (spread(n), n))
+    return [("critical", clocks, True), ("tmds", tmds, True), ("ram", ram_order, False), ("power", power, False),
+            ("rest", rest, False)]
+
+
+def fixed_line_metrics(board, nets):
+    """{net: (layer indices, vias, length mm)} of the copper already on the board (fan-out) for `nets`, in
+    grid_route.ROUTE_LAYERS order: the part of a line the router does not draw."""
+    import grid_route
+    index = {board.GetLayerID(n): k for k, n in enumerate(grid_route.ROUTE_LAYERS)}
+    out = {n: [set(), 0, 0.0] for n in nets}
+    for t in board.GetTracks():
+        rec = out.get(t.GetNetname())
+        if rec is None:
+            continue
+        if t.GetClass() == "PCB_VIA":
+            rec[1] += 1
+        else:
+            if t.GetLayer() in index:
+                rec[0].add(index[t.GetLayer()])
+            rec[2] += t.GetLength() / 1e6
+    return {n: (sorted(v[0]), v[1], v[2]) for n, v in out.items()}
+
+
+def route_tmds(board, router, plans, nets, log=lambda m: print(m, flush=True)):
+    """The TMDS stage (5R11): the pairs of DIFF_PAIRS in `nets` routed by grid_route.route_pairs.  Returns
+    ({net: connections failed}, [one row per pair])."""
+    import grid_route
+    fixed = fixed_line_metrics(board, nets)
+    failing, rows = {}, []
+    pairs = [(p_net, n_net) for p_net, n_net in DIFF_PAIRS if p_net in nets and n_net in nets]
+    results = grid_route.route_pairs(router, plans, pairs, TMDS_SKEW_MM, extra=fixed, log=log)
+    for (p_net, n_net), res in results.items():
+        failing.update(res["failed"])
+        (lp, vp, sp), (ln, vn, sn) = res["metrics"][p_net], res["metrics"][n_net]
+        rows.append({"pair": p_net, "first": res["first"], "try": res["try"], "beside": res["beside"],
+                     "faults": res["faults"], "lengthened": res["lengthened"],
+                     "layers": [lp, ln], "vias": [vp, vn], "lengths": [round(sp, 2), round(sn, 2)],
+                     "skew": round(abs(sp - sn), 2)})
+        log(f"tmds: {rows[-1]}")
+    return failing, rows
 
 
 def file_sha256(path):
@@ -844,14 +910,21 @@ def route_board(board, pcbnew, args, ram, summary):
         summary["from_stages"] = str(args.from_stages)
     for name, nets, frozen in ([] if args.from_stages else plan_stages):
         t0, made = time.time(), 0
-        for k, net in enumerate(nets, 1):
+        pairs = None
+        if name == "tmds":
+            # pairs, straightened in route_pair before any bump: a straighten now would take the bumps out
+            stage_failing, pairs = route_tmds(board, router, plans, nets)
+            failing.update(stage_failing)
+            made = sum(len(plans[n].clusters) - 1 for n in nets) - sum(stage_failing.values())
+            grid_route.freeze(router, nets)
+        for k, net in enumerate(nets if pairs is None else [], 1):
             if k % (4 * grid_route.PROGRESS_EVERY) == 0:
                 print(f"stage {name}: {k} of {len(nets)} nets, {time.time() - t0:.0f} s", flush=True)
             res = grid_route.route_net(router, plans[net])
             made += res["made"]
             if res["failed"]:
                 failing[net] = len(res["failed"])
-        if frozen:
+        if frozen and pairs is None:
             # straightened now: frozen copper is fixed from here on
             for _ in range(4):
                 if not grid_route.straighten(router, nets):
@@ -859,6 +932,8 @@ def route_board(board, pcbnew, args, ram, summary):
             grid_route.freeze(router, nets)
         row = {"name": name, "nets": len(nets), "made": made,
                "failed": sum(failing.get(n, 0) for n in nets), "seconds": round(time.time() - t0, 1)}
+        if pairs is not None:
+            row["pairs"] = pairs
         summary["phases"].append(row)
         print(f"stage {name}: {row}", flush=True)
     if not args.from_stages:
@@ -1150,9 +1225,9 @@ def router_step():
     return grid_route.STEP
 
 
-def repair_board(board, pcbnew, args, ram, summary):
-    """--from-board: re-route the nets of a routed board that break a rule the router now keeps (same-net vias
-    too close), then the cleanup tail as after a full run."""
+def router_from_board(board, pcbnew, ram):
+    """A router holding a routed board's copper (the board left without it, see routed_from_board): the frozen
+    stages' nets frozen, the rest routed.  Returns (router, plans, order, frozen)."""
     import grid_route
     copper = routed_from_board(board, pcbnew)
     router = grid_route.Router(board, net_rules(ram), default_rule=(TRACK_WIDTH, CLEARANCE),
@@ -1169,6 +1244,99 @@ def repair_board(board, pcbnew, args, ram, summary):
     for net in sorted(copper):
         if net not in frozen:
             router.add_routed(net, copper[net]["segs"], copper[net]["vias"])
+    return router, plans, order, frozen
+
+
+def drc_unconnected(path, workdir):
+    """{net: unconnected items} from KiCad's DRC of a saved board (zones refilled)."""
+    import re
+    counts = drc_counts(path, workdir)
+    if "failed" in counts:
+        raise SystemExit(f"DRC of {path}: {counts['failed']}")
+    out = {}
+    for item in json.loads((workdir / "drc.json").read_text(encoding="utf-8")).get("unconnected_items", []):
+        m = re.search(r"\[([^\]]+)\]", item["items"][0]["description"])
+        if m:
+            out[m.group(1)] = out.get(m.group(1), 0) + 1
+    return dict(sorted(out.items()))
+
+
+CHECKPOINT = "checkpoint.kicad_pcb"
+
+
+def checkpoint(board, pcbnew, router, workdir, left):
+    """Write the board with the router's copper as it is now to workdir/CHECKPOINT, atomically (a temporary file,
+    then a rename), with checkpoint.json beside it ({"open": {net: connections}, "copper_sha256"}): a stopped or
+    crashed --close run resumes with --from-board --close on it.  The board is left as it was (no router copper);
+    no zone is refilled (--close refills before its DRC).  Returns the path."""
+    import hashlib
+    write_routed(board, router)
+    workdir = Path(workdir)
+    tmp = workdir / "checkpoint.tmp.kicad_pcb"
+    save(board, pcbnew, tmp)
+    copper = checkpoint_copper(board)
+    remove_routed(board)
+    project = workdir / Path(CHECKPOINT).with_suffix(".kicad_pro").name
+    for src in sorted(workdir.glob("*.kicad_pro")):
+        if src.name != project.name:
+            project.write_bytes(src.read_bytes())
+            break
+    os.replace(tmp, workdir / CHECKPOINT)
+    meta = {"open": dict(sorted(left.items())), "open_total": sum(left.values()),
+            "copper_sha256": hashlib.sha256(json.dumps(copper).encode()).hexdigest()}
+    tmp_meta = workdir / "checkpoint.json.tmp"
+    tmp_meta.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    os.replace(tmp_meta, workdir / "checkpoint.json")
+    print(f"checkpoint: {meta['open_total']} open, {workdir / CHECKPOINT}", flush=True)
+    return workdir / CHECKPOINT
+
+
+def checkpoint_copper(board):
+    """The board's unlocked copper, sorted: [("via", net, x, y)] and [("track", net, layer, ends, width)] in nm."""
+    out = []
+    for t in board.GetTracks():
+        if t.IsLocked():
+            continue
+        if t.GetClass() == "PCB_VIA":
+            out.append(["via", t.GetNetname(), t.GetPosition().x, t.GetPosition().y])
+        else:
+            ends = sorted([[t.GetStart().x, t.GetStart().y], [t.GetEnd().x, t.GetEnd().y]])
+            out.append(["track", t.GetNetname(), t.GetLayerName(), ends, t.GetWidth()])
+    return sorted(out)
+
+
+def close_board(board, pcbnew, args, ram, summary):
+    """--from-board --close (task 5R11): last-mile rip-up (grid_route.last_mile, its settings from --params) on the
+    connections KiCad's DRC finds open on a board this script routed, then straightening; the cleanup tail follows
+    as after a full run.  The board's own DRC is taken before anything changes."""
+    import grid_route
+    t0 = time.time()
+    left = drc_unconnected(args.board, args.workdir)
+    summary["failing_before"] = left
+    print(f"close: {sum(left.values())} open on {len(left)} nets: {left}", flush=True)
+    router, plans, order, frozen = router_from_board(board, pcbnew, ram)
+    fixed_left = {n: v for n, v in left.items() if n in frozen or n not in plans}
+    lm = grid_route.last_mile(router, plans, order, {n: v for n, v in left.items() if n not in frozen and n in plans},
+                              frozen, on_gain=lambda now: checkpoint(board, pcbnew, router, args.workdir,
+                                                                     {**fixed_left, **now}))
+    failing = {n: v for n, v in left.items() if n in frozen or n not in plans}
+    failing.update(lm["left"])
+    summary["phases"].append({"name": "close_last_mile", "failing_after": sum(failing.values()),
+                              "kept": [r for r in lm["rows"] if r[5]], "tries": len(lm["rows"]),
+                              "seconds": round(time.time() - t0, 1)})
+    print(f"close: {summary['phases'][-1]}", flush=True)
+    for _ in range(4):
+        if not grid_route.straighten(router):
+            break
+    summary["failing"] = dict(sorted(failing.items()))
+    return router, plans, order
+
+
+def repair_board(board, pcbnew, args, ram, summary):
+    """--from-board: re-route the nets of a routed board that break a rule the router now keeps (same-net vias
+    too close), then the cleanup tail as after a full run."""
+    import grid_route
+    router, plans, order, frozen = router_from_board(board, pcbnew, ram)
     bad = sorted((n for n in router.routed if close_vias(router, n)), key=lambda n: order.index(n))
     summary["repaired_nets"] = bad
     print(f"from board: nets with same-net vias too close: {bad}", flush=True)
@@ -1200,6 +1368,10 @@ def main(argv=None):
     parser.add_argument("--from-board", action="store_true",
                         help="repair a board this script routed: re-route the nets with same-net vias too close, "
                              "then straighten, refill, repair planes and save")
+    parser.add_argument("--close", action="store_true",
+                        help="with --from-board: last-mile rip-up on the connections DRC finds open instead of the "
+                             "via repair (settings from --params), then the same cleanup; dangling fan-out copper "
+                             "goes too")
     parser.add_argument("--from-stages", type=Path,
                         help="skip the routing stages: start rip-up from a stages.json an earlier run wrote")
     parser.add_argument("--from-negotiated", type=Path,
@@ -1227,6 +1399,8 @@ def main(argv=None):
     params = grid_route.apply_params(json.loads(args.params.read_text(encoding="utf-8"))) if args.params else {}
     started = time.time()
     prov = provenance(args.board, params, argv_used)          # before anything is written to the board file
+    if args.close and not args.from_board:
+        raise SystemExit("--close needs --from-board")
     if args.continue_negotiation:
         # checked before any routing: a resume that would run no round is refused, not found out hours later
         if not (args.from_negotiated and args.from_stages):
@@ -1261,12 +1435,14 @@ def main(argv=None):
     if args.from_board:
         board = pcbnew.LoadBoard(str(args.board))
         summary = {"from_board": str(args.board), "unrouted_before": unrouted_count(board), "phases": [],
-                   "provenance": prov}
-        router, plans, order = repair_board(board, pcbnew, args, ram, summary)
+                   "params": params, "close": args.close, "provenance": prov}
+        router, plans, order = (close_board if args.close else repair_board)(board, pcbnew, args, ram, summary)
         repair_planes(board, pcbnew, args, router, plans, order, summary)
         router.close()
         check_fanouts(board, pcbnew, args, summary)
-        dangling, undone = guarded(board, pcbnew, drop_dangling_tracks)
+        # --close: a fan-out via the routing left joined on one layer only goes too, with its stub (d41: five
+        # +3V3 vias, KiCad's via_dangling)
+        dangling, undone = guarded(board, pcbnew, drop_dangling_locked if args.close else drop_dangling_tracks)
         summary["dangling_dropped"], summary["dangling_undone"] = dangling, undone
         fill_zones(board, pcbnew)
         save(board, pcbnew, args.board)
@@ -1356,7 +1532,12 @@ def write_result(path, board_path, workdir, summary, started):
 REMOVED_TRACKS = []           # removed items kept alive for the process (see drop_dangling_tracks)
 
 
-def drop_dangling_tracks(board, pcbnew):
+def drop_dangling_locked(board, pcbnew):
+    """drop_dangling_tracks with locked copper too (fan-out stubs and vias); run it through `guarded`."""
+    return drop_dangling_tracks(board, pcbnew, locked=True)
+
+
+def drop_dangling_tracks(board, pcbnew, locked=False):
     """Remove unlocked dangling tracks and vias, repeatedly; returns how many.
 
     Copper that leads nowhere (a stub a straightening or rip-up left) goes.  Dangling is KiCad's own judgement, from the board's
@@ -1372,7 +1553,7 @@ def drop_dangling_tracks(board, pcbnew):
         conn = board.GetConnectivity()
         loose = []
         for item in board.GetTracks():
-            if item.IsLocked():
+            if item.IsLocked() and not locked:
                 continue
             if item.Type() == pcbnew.PCB_TRACE_T:
                 if conn.TestTrackEndpointDangling(item, False):
@@ -1450,14 +1631,14 @@ def critical_metrics(board, ram):
             (mm(start.x), mm(start.y)), (mm(end.x), mm(end.y)))))
     ram_lengths = sorted(length.get(net, 0.0) for net in ram)
     spacing = math.inf
-    for clock in CLOCK_NETS:
+    for clock in ALL_CLOCK_NETS:
         for layer, seg in wires.get(clock, []):
             for analog in ANALOG_NETS:
                 for other_layer, other in wires.get(analog, []):
                     if layer == other_layer:
                         spacing = min(spacing, segment_gap(seg, other))
     return {
-        "clock_mm": {net: round(length.get(net, 0.0), 1) for net in CLOCK_NETS},
+        "clock_mm": {net: round(length.get(net, 0.0), 1) for net in ALL_CLOCK_NETS},
         "ram_nets": len(ram),
         "ram_longest_mm": round(ram_lengths[-1], 1) if ram_lengths else 0.0,
         "ram_mean_mm": round(sum(ram_lengths) / len(ram_lengths), 1) if ram_lengths else 0.0,

@@ -540,6 +540,31 @@ Owner, 2026-12-18: the router itself must close the board ("make this skill do i
   - lenice now does the first: `--close` writes `checkpoint.kicad_pcb` (temporary file, then rename) after every
     kept gain, and a stopped run resumes with `--from-board --close` on it.
 
+### Diagnose each leftover before choosing the next method (lenice 5R11, 2026-12-21)
+Tool: `references/code/diagnose_leftovers_lenice.py` with `diagnose_open` in `grid_route_lenice.py`. For each open
+connection it reports two things.
+- **Pin escape:** can a track get 2 mm out from each end's pad? It checks with the routed copper in place, and
+  again with other nets' routed copper ignored.
+- **The corridor:** the cheapest route with other nets' routed copper almost free (0.01 a point). It reports the
+  route's length, layers and vias, and which nets, on which layers, lie on it.
+
+Classes:
+- pin-escape or corridor: routed copper blocks it, so it is the router's job;
+- "(fixed)": pads, fan-out or frozen nets block it, so it needs a placement change.
+
+On d42 (50 open on 37 nets), the run took about 25 min:
+- 17 corridor;
+- 15 pin-escape (routed copper rings the pad);
+- 1 pin-escape (fixed): /CIA-B/ICE6. No corridor exists even with all routed copper ignored, so it is the
+  placement-change case.
+- 4 now route clean as they are, a plain re-route: A5, D10, A10, _INT6. Other nets moved since they failed.
+- The short ones are a few nets on one layer, the candidates for layer swap or shove. Examples:
+  - HSTX_D0_N: 3.6 mm, 4 blockers;
+  - HDMI_G1, G2 and R1: 7-9 mm, 7-8 blockers on B.Cu;
+  - RN908_P3: 6.4 mm, 6 blockers.
+- The long corridors cross the board (100-210 mm) through 35-88 nets: congestion, not one bad spot.
+- Run the diagnosis before building a method, so the method is picked from the table.
+
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each
   route on their own, rip the other nets' copper in a box around one failed connection. Route the failed one

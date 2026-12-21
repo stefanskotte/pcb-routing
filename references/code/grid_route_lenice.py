@@ -1,4 +1,3 @@
-# Reference copy from ~/Devel/lenice/tools/grid_route.py at 8d84343 (copied 2026-12-15; task 5R8 router code, review clean). Project-bound: adapt it, it does not run from here.
 """Scripted 45-degree grid router for the Amidoodle board (runs under KiCad's Python, pcbnew).
 
 Based on ralice tools/boards/dropin_scripted.py (the owner's deterministic 45-degree grid A* router): eight
@@ -59,6 +58,8 @@ AGAINST_GRAIN = 0.0            # extra cost per mm against a layer's preferred a
 LAYER_AXIS = (0, 1, 2, 0)      # F.Cu none, In2.Cu horizontal, In3.Cu vertical, B.Cu none
 COMPACT_MITRE = False          # off (owner, Addendum 2): every turn needs MIN_RUN since the last one, a 90 included
 MIN_RUN_NETS = {}              # net -> its own MIN_RUN (route.py: 1.0 mm on the clocks, so no staircase can form)
+PAIR_NEAR_UM = 120             # pair routing: beside the partner = within the clearance requirement plus this (um)
+PAIR_PENALTY = 1.0             # pair routing: extra cost per mm of a point not beside the partner (1.0: double)
 WINDOWS = ((3.0, 200_000), (10.0, 1_000_000), (30.0, 3_000_000))   # (margin mm, expansion cap)
 # rip-up searches: rip and history costs make A* flood, so a stronger weight and larger caps (run d3: with the
 # plain ones, nets routed before "failed" in rip-up on the cap alone)
@@ -402,9 +403,11 @@ class Router:
         return cache[pad_index]
 
     def search(self, net, sources, goals, aims, span, window, cap, rip=0.0, hist=0.0, bend=BEND_COST,
-               layers=None, weight=None):
+               layers=None, weight=None, partner=None, via=None):
         """A* from `sources` to `goals` (cells), aiming at `aims` (i, j), in the box round `span` (i, j) points
-        plus `window` mm.  Returns (length or error code, expansions, path or None)."""
+        plus `window` mm.  `partner`: pair routing, the net whose routed copper this one should run beside (points
+        not beside it cost PAIR_PENALTY more per mm); `via`: the via cost for this search (default VIA_COST).
+        Returns (length or error code, expansions, path or None)."""
         rt, rv = self.reqs(net)
         xs = [a[0] for a in span]
         ys = [a[1] for a in span]
@@ -420,8 +423,11 @@ class Router:
         w = self.rule(net)[0]
         ch_o = int(math.ceil((w + 0.01) / STEP)) if COMPACT_MITRE else 0
         ch_d = int(math.ceil((w + 0.01) / (STEP * math.sqrt(2)))) if COMPACT_MITRE else 0
-        prm = _darr([bend, VIA_COST, weight or HEURISTIC_WEIGHT, rip, hist, cap, kmin_o, kmin_d, lmask, AGAINST_GRAIN,
-                     *LAYER_AXIS, ch_o, ch_d, *margins_um()])
+        pair = [-1, 0, 0.0]
+        if partner is not None:
+            pair = [self.net_id(partner), rt + PAIR_NEAR_UM, PAIR_PENALTY]
+        prm = _darr([bend, VIA_COST if via is None else via, weight or HEURISTIC_WEIGHT, rip, hist, cap, kmin_o,
+                     kmin_d, lmask, AGAINST_GRAIN, *LAYER_AXIS, ch_o, ch_d, *margins_um(), *pair])
         outmax = 200_000
         out = (ctypes.c_int * (3 * outmax))()
         stats = (ctypes.c_int * 2)()
@@ -548,8 +554,10 @@ def cluster_aims(router, cl):
     return sorted(set(out))
 
 
-def route_net(router, plan, rip=0.0, hist=0.0, log=None, windows=None, reverse=True):
-    """Connect the clusters of `plan`, nearest first (Prim).  Adds the copper to the router.
+def route_net(router, plan, rip=0.0, hist=0.0, log=None, windows=None, reverse=True, layers=None, partner=None,
+              via=None, weight=None):
+    """Connect the clusters of `plan`, nearest first (Prim).  Adds the copper to the router.  `layers` (a mask of
+    ROUTE_LAYERS), `partner`, `via` and `weight` (the heuristic weight) go to every search (Router.search).
     Returns {"made": connections made, "failed": [cluster indices not joined], "expansions": n,
     "paths": [grid paths]}."""
     net = plan.net
@@ -576,7 +584,8 @@ def route_net(router, plan, rip=0.0, hist=0.0, log=None, windows=None, reverse=T
         path = None
         for window, cap in (windows or (RIP_WINDOWS if rip else WINDOWS)):
             n, exp, path = router.search(net, tree_cells, goals, aims, span, window, cap, rip=rip, hist=hist,
-                                         weight=RIP_HEURISTIC_WEIGHT if rip else None)
+                                         weight=RIP_HEURISTIC_WEIGHT if rip else weight, layers=layers,
+                                         partner=partner, via=via)
             expansions += exp
             if path is not None:
                 break
@@ -587,7 +596,8 @@ def route_net(router, plan, rip=0.0, hist=0.0, log=None, windows=None, reverse=T
                                                                  for a in aims), t))[:32]
             for window, cap in (windows or (RIP_WINDOWS if rip else WINDOWS)):
                 n, exp, path = router.search(net, goals, tree_cells, near_tree, aims + near_tree[:1], window, cap,
-                                             rip=rip, hist=hist, weight=RIP_HEURISTIC_WEIGHT if rip else None)
+                                             rip=rip, hist=hist, weight=RIP_HEURISTIC_WEIGHT if rip else weight,
+                                             layers=layers, partner=partner, via=via)
                 expansions += exp
                 if path is not None:
                     break
@@ -612,6 +622,301 @@ def route_net(router, plan, rip=0.0, hist=0.0, log=None, windows=None, reverse=T
             if len(stuck) > 1 and stuck[-1] >= stuck[-2]:
                 failed, rest = rest, []
     return {"made": made, "failed": failed, "expansions": expansions, "paths": paths}
+
+
+# ---- pair routing (task 5R11): the TMDS lines, each pair's two lines together -------------------------------------
+# Not a coupled search (controller ruling 5R11): the first line is routed alone, the second right after it with a
+# cost on every point not beside the first (PAIR_PENALTY) and on the first's layers.  A skew over the limit is taken
+# out with 45-degree bumps on the shorter line (lengthen_line); the pair rule (same layers, same via count, skew) is
+# then checked.  route_pair makes up to len(PAIR_TRIES) tries a pair, route_pairs up to PAIR_STAGE_TRIES pair orders
+# a stage, and each keeps the best.
+
+PAIR_VIA_COST = 6.0            # mm-equivalent per via while routing a pair: fewer vias, fewer chances to differ
+PAIR_WINDOWS = ((3.0, 1_000_000), (10.0, 4_000_000))   # the second line's search beside the first: every point off
+                               # the first costs more, so it expands more; past these caps it is routed plainly
+BUMP_MAX_HEIGHT = 3.0          # mm: the tallest bump lengthen_line draws
+BUMP_LONG_RUN = 1.02           # mm: a bump's top, sides and the runs either side of it, over trackgeom STAIR_SEG_MAX
+                               # (1 mm), so its chamfers (MIN_RUN) never stand two in a row: no staircase
+_STEPS = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))   # route_core.c DX, DY
+
+
+def line_metrics(rec, extra=None):
+    """(sorted layer indices, vias, length mm) of routed copper `rec`, plus `extra` = (layers, vias, length) of
+    the net's fixed copper (fan-out)."""
+    layers = {k for k, _, _ in rec["segs"]} if rec else set()
+    vias = len(rec["vias"]) if rec else 0
+    length = copper_length(rec) if rec else 0.0
+    if extra:
+        layers |= set(extra[0])
+        vias += extra[1]
+        length += extra[2]
+    return sorted(layers), vias, length
+
+
+def pair_faults(router, p_net, n_net, skew_max, extra=None):
+    """The pair rule on routed copper: [] when both lines are routed on the same layers with the same via count and
+    at most `skew_max` mm apart; else the faults, as strings."""
+    extra = extra or {}
+    mp = line_metrics(router.routed.get(p_net), extra.get(p_net))
+    mn = line_metrics(router.routed.get(n_net), extra.get(n_net))
+    out = []
+    if mp[0] != mn[0]:
+        out.append(f"layers {mp[0]} / {mn[0]}")
+    if mp[1] != mn[1]:
+        out.append(f"vias {mp[1]} / {mn[1]}")
+    if abs(mp[2] - mn[2]) > skew_max + 1e-9:
+        out.append(f"skew {abs(mp[2] - mn[2]):.2f} mm")
+    return out
+
+
+def _bump(start, d, side, c, h, t):
+    """The points of one bump on a straight run in direction d (0-7) from grid point `start`: 45 degrees out,
+    out by h steps, 45 degrees along, t steps, and back the same way to the run's line.  Every turn is 45 degrees."""
+    legs = ((d + side, c), (d + 2 * side, h), (d + side, c), (d, t), (d - side, c), (d - 2 * side, h), (d - side, c))
+    pts = [start]
+    for dd, n in legs:
+        dx, dy = _STEPS[dd % 8]
+        pts.append((pts[-1][0] + dx * n, pts[-1][1] + dy * n))
+    return pts
+
+
+def _poly_len(pts):
+    return sum(_octile(a, b) for a, b in zip(pts, pts[1:]))
+
+
+def lengthen_line(router, net, need, max_bumps=12):
+    """Add at least `need` mm to `net`'s routed copper with 45-degree bumps on its longest straight segments, each
+    bump clear of other copper (Router.track_ok) and the runs between turns at least the net's MIN_RUN.
+    Returns the length added (0 when no bump fits)."""
+    rec = router.routed.get(net)
+    if not rec or need <= 0:
+        return 0.0
+    def steps(length):          # (orthogonal, diagonal) grid steps for a run of at least `length` mm
+        return (int(math.ceil(length / STEP - 1e-9)), int(math.ceil(length / (STEP * math.sqrt(2)) - 1e-9)))
+    kmin = steps(MIN_RUN_NETS.get(net, MIN_RUN))
+    klong = steps(max(BUMP_LONG_RUN, MIN_RUN_NETS.get(net, MIN_RUN)))
+    hmax = int(BUMP_MAX_HEIGHT / STEP)
+    segs = list(rec["segs"])
+    added = 0.0
+    for _ in range(max_bumps):
+        if added >= need - 1e-9:
+            break
+        best = None
+        for idx in sorted(range(len(segs)), key=lambda q: (-_octile(segs[q][1], segs[q][2]), segs[q])):
+            k, a, b = segs[idx]
+            d = _dir(a, b)
+            if d is None:
+                continue
+            n = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
+            margin = klong[d & 1]
+            for side in (1, -1):
+                c = kmin[(d + side) & 1]
+                t = klong[d & 1]
+                h0 = klong[(d + 2 * side) & 1]
+                # the height that adds what is still needed (or the tallest), then lower ones while none fits
+                h_need = hmax
+                for h in range(h0, hmax + 1):
+                    probe = _bump((0, 0), d, side, c, h, t)
+                    if _poly_len(probe) - _octile(probe[0], probe[-1]) >= need - added - 1e-9:
+                        h_need = h
+                        break
+                for h in range(h_need, h0 - 1, -1):
+                    probe = _bump((0, 0), d, side, c, h, t)
+                    span = max(abs(probe[-1][0]), abs(probe[-1][1]))
+                    if n < span + 2 * margin:
+                        break
+                    gain = _poly_len(probe) - _octile(probe[0], probe[-1])
+                    dx, dy = _STEPS[d]
+                    # centred on the segment, so the runs before and after are equal and at least `margin`
+                    off = (n - span) // 2
+                    start = (a[0] + dx * off, a[1] + dy * off)
+                    pts = _bump(start, d, side, c, h, t)
+                    if all(router.track_ok(net, k, p, q) for p, q in zip(pts, pts[1:])):
+                        best = (idx, k, a, b, pts, gain)
+                        break
+                if best:
+                    break
+            if best:
+                break
+        if not best:
+            break
+        idx, k, a, b, pts, gain = best
+        new = [(k, a, pts[0])] + [(k, p, q) for p, q in zip(pts, pts[1:])] + [(k, pts[-1], b)]
+        segs[idx:idx + 1] = new
+        added += gain
+    if added:
+        vias = list(rec["vias"])
+        router.rip([net])
+        router.add_routed(net, segs, vias)
+    return added
+
+
+def beside_share(router, net, other, reach=None):
+    """Share of `net`'s routed length (sampled every 0.1 mm) within `reach` mm (default: the pair's beside
+    distance, centre to centre) of `other`'s routed copper on the same layer."""
+    a, b = router.routed.get(net), router.routed.get(other)
+    if not a or not b:
+        return 0.0
+    if reach is None:
+        reach = (router.rule(net)[0] + router.rule(other)[0]) / 2 + BASE_CLEARANCE + PAIR_NEAR_UM / 1000 + 0.05
+
+    def samples(rec):
+        out = []
+        for k, p, q in rec["segs"]:
+            (xa, ya), (xb, yb) = router.xy(*p), router.xy(*q)
+            n = max(1, int(math.hypot(xb - xa, yb - ya) / 0.1))
+            out += [(k, xa + (xb - xa) * t / n, ya + (yb - ya) * t / n) for t in range(n + 1)]
+        return out
+    theirs = {}
+    for k, x, y in samples(b):
+        theirs.setdefault((k, int(x // 1), int(y // 1)), []).append((x, y))
+    mine = samples(a)
+    near = 0
+    for k, x, y in mine:
+        cands = [p for dx in (-1, 0, 1) for dy in (-1, 0, 1) for p in theirs.get((k, int(x // 1) + dx, int(y // 1) + dy), ())]
+        if any(math.hypot(x - u, y - v) <= reach for u, v in cands):
+            near += 1
+    return near / len(mine)
+
+
+class _SubPlan:
+    """A NetPlan made of chosen clusters (route_pair's short and long links)."""
+
+    def __init__(self, net, clusters):
+        self.net = net
+        self.clusters = clusters
+
+
+def split_short_link(router, plan):
+    """(short, long): `plan` split at its two nearest clusters.  `short` joins those two; `long` is the rest, with
+    the two as one cluster (their pads, vias and pours), so it may end on either.  None, plan for two clusters."""
+    cl = plan.clusters
+    if len(cl) < 3:
+        return None, plan
+    aims = [cluster_aims(router, c) for c in cl]
+
+    def gap(a, b):
+        return min(max(abs(p[0] - q[0]), abs(p[1] - q[1])) for p in aims[a] for q in aims[b])
+    a, b = min(((x, y) for x in range(len(cl)) for y in range(x + 1, len(cl))), key=lambda t: (gap(*t), t))
+    merged = {"pads": cl[a]["pads"] + cl[b]["pads"], "vias": sorted(set(cl[a]["vias"]) | set(cl[b]["vias"])),
+              "zones": cl[a]["zones"] + cl[b]["zones"]}
+    rest = [c for k, c in enumerate(cl) if k not in (a, b)]
+    return _SubPlan(plan.net, [cl[a], cl[b]]), _SubPlan(plan.net, [merged] + rest)
+
+
+# the tries route_pair makes, in order: which line first, whether both lines' short links go in before either long
+# run, the heuristic weight of the second line's search (x HEURISTIC_WEIGHT; 1 + PAIR_PENALTY: greedier, it reaches
+# more often and follows less), the second line's via cost.  5R11 d42-dev on J1500 (0.5 mm-pitch single row, its
+# ESD part under it on the back): no one of these met the rule on all four pairs; between them they do.
+PAIR_TRIES = [(first, shorts, weight, via) for via in (6.0, 30.0) for shorts, weight in ((True, 1.0), (False, 2.0))
+              for first in ("P", "N")]
+PAIR_MIN_TRIES = 2             # tries made before stopping at the first that meets the rule (both orders compared)
+
+
+def route_pair(router, plans, p_net, n_net, skew_max, extra=None, log=None):
+    """Route a pair's two lines, the second beside the first (see above): PAIR_TRIES in turn, each checked against
+    the pair rule after its short line is lengthened (when only the skew is over); stops at the first try that
+    meets the rule once PAIR_MIN_TRIES are made, and keeps the best: fewest connections failed, fewest faults, more
+    of the second line beside the first, least skew (ties: the earlier try).  Returns {"failed": {net: connections
+    not made}, "first": net routed first, "try": index in PAIR_TRIES, "faults": [...], "lengthened": mm,
+    "beside": share, "metrics": {net: (layers, vias, length)}}."""
+    extra = extra or {}
+    tries = []
+    for index, (which, shorts, weight, second_via) in enumerate(PAIR_TRIES):
+        if index >= PAIR_MIN_TRIES and any(t[0][:2] == (0, 0) for t in tries):
+            break
+        first, second = (p_net, n_net) if which == "P" else (n_net, p_net)
+        router.rip([p_net, n_net])
+        failed = {}
+        long_ = {first: plans[first], second: plans[second]}
+        if shorts:
+            # each line's shortest link first (the connector's pin to its ESD part's pad, side by side), so that
+            # neither line's long run walls in the other's pin (5R11 d42-dev: routed whole, the first line boxed in
+            # the second's connector pin)
+            for net in (first, second):
+                short, long_[net] = split_short_link(router, plans[net])
+                if short is not None:
+                    res = route_net(router, short, via=PAIR_VIA_COST)
+                    if res["failed"]:
+                        failed[net] = failed.get(net, 0) + len(res["failed"])
+        res = route_net(router, long_[first], via=PAIR_VIA_COST)
+        if res["failed"]:
+            failed[first] = failed.get(first, 0) + len(res["failed"])
+        # the first line straightened before the second follows it; the second is not (a straighten would pull
+        # it off the first)
+        straighten(router, [first])
+        mask = 0
+        for k, _, _ in router.routed.get(first, {"segs": []})["segs"]:
+            mask |= 1 << k
+        for k in (extra.get(first) or ((), 0, 0))[0]:
+            mask |= 1 << k
+        # beside the first on its layers; failing that (the search's caps), plainly on its layers; then anywhere
+        before = _copy(router.routed.get(second))
+        for kw in ({"partner": first, "layers": mask or None, "windows": PAIR_WINDOWS,
+                    "weight": HEURISTIC_WEIGHT * weight}, {"layers": mask or None}, {}):
+            _restore(router, {second: before})
+            res = route_net(router, long_[second], via=second_via, **kw)
+            if not res["failed"]:
+                break
+        if res["failed"]:
+            failed[second] = failed.get(second, 0) + len(res["failed"])
+        beside = beside_share(router, second, first)
+        lengthened = 0.0
+        faults = pair_faults(router, p_net, n_net, skew_max, extra)
+        if not failed and faults and all(f.startswith("skew") for f in faults):
+            mp = line_metrics(router.routed.get(p_net), extra.get(p_net))
+            mn = line_metrics(router.routed.get(n_net), extra.get(n_net))
+            short_line, diff = (p_net, mn[2] - mp[2]) if mp[2] < mn[2] else (n_net, mp[2] - mn[2])
+            # bring the skew to under a fifth of the limit: the bumps' length comes in whole grid steps
+            lengthened = lengthen_line(router, short_line, diff - skew_max / 5)
+            faults = pair_faults(router, p_net, n_net, skew_max, extra)
+        mp = line_metrics(router.routed.get(p_net), extra.get(p_net))
+        mn = line_metrics(router.routed.get(n_net), extra.get(n_net))
+        key = (sum(failed.values()), len(faults), -round(beside, 2), round(abs(mp[2] - mn[2]), 3), index)
+        tries.append((key, {"failed": failed, "first": first, "try": index, "faults": faults,
+                            "lengthened": round(lengthened, 3), "beside": round(beside, 3)},
+                      {n: _copy(router.routed.get(n)) for n in (p_net, n_net)}))
+        if log:
+            log(f"pair {p_net}: try {index} {PAIR_TRIES[index]}: failed {failed}, faults {faults}, "
+                f"beside {beside:.2f}, lengthened {lengthened:.2f}")
+    key, out, copper = min(tries, key=lambda t: t[0])
+    _restore(router, copper)
+    out["metrics"] = {n: line_metrics(router.routed.get(n), extra.get(n)) for n in (p_net, n_net)}
+    return out
+
+
+PAIR_STAGE_TRIES = 3            # pair orders route_pairs tries: as given, the pairs that missed the rule first, reversed
+
+
+def route_pairs(router, plans, pairs, skew_max, extra=None, log=None):
+    """Every pair of `pairs` [(P, N)] by route_pair, in up to PAIR_STAGE_TRIES orders (as given; the pairs that
+    missed the rule first; reversed); keeps the best: fewest connections failed, then fewest pairs off the rule,
+    then fewest faults.  Returns {(P, N): route_pair's result}, in the order of `pairs`."""
+    nets = [n for pair in pairs for n in pair]
+    orders = [list(pairs)]
+    best = None
+    k = 0
+    while k < len(orders) and k < PAIR_STAGE_TRIES:
+        order = orders[k]
+        k += 1
+        router.rip(nets)
+        rows = {pr: route_pair(router, plans, pr[0], pr[1], skew_max, extra, log) for pr in order}
+        key = (sum(sum(r["failed"].values()) for r in rows.values()), sum(1 for r in rows.values() if r["faults"]),
+               sum(len(r["faults"]) for r in rows.values()))
+        if log:
+            log(f"pairs in order {[p for p, _ in order]}: failed {key[0]}, pairs off the rule {key[1]}")
+        if best is None or key < best[0]:
+            best = (key, rows, {n: _copy(router.routed.get(n)) for n in nets})
+        if key == (0, 0, 0):
+            break
+        if k == 1:
+            first = [pr for pr in pairs if rows[pr]["failed"] or rows[pr]["faults"]]
+            for nxt in (first + [pr for pr in pairs if pr not in first], list(reversed(pairs))):
+                if nxt not in orders:
+                    orders.append(nxt)
+    _, rows, copper = best
+    _restore(router, copper)
+    return {pr: rows[pr] for pr in pairs}
 
 
 def write_copper(router, board, nets=None, locked=False, source=None):
@@ -1306,20 +1611,44 @@ LAST_MILE_RIP = 3.0            # rip cost per grid point for the "crossed" try (
 LAST_MILE_BOXES = (1.0, 3.0)   # mm round the open airlines: the "box" tries, smallest first
 LAST_MILE_VICTIMS = 16         # at most this many other nets ripped in one try
 LAST_MILE_WINDOWS = WINDOWS + ((60.0, 20_000_000),)
-LAST_MILE_TRIES = ("crossed", "box")   # which tries, in this order ("box" stands for every LAST_MILE_BOXES size)
+LAST_MILE_TRIES = ("crossed", "box")   # which tries, in this order ("box" stands for every LAST_MILE_BOXES size,
+                               # "group" for every LAST_MILE_GROUP_BOXES size)
+LAST_MILE_CAP_SCALES = (1.0,)  # "crossed" tries at RIP_WINDOWS' caps times each of these, in turn: a long airline's
+                               # search is cut off by the caps before it is blocked (lenice d41: x5 closed 3 of 4 nets)
+LAST_MILE_TIERED = False       # True: each kind of try over every open net before the next kind (cheapest first)
+LAST_MILE_DEPTH = 0            # > 0: a ripped net that fails cleanly pushes its blockers on, this many levels deep
+LAST_MILE_GROUP_BOXES = (3.0, 10.0)    # "group" tries: every open net whose open box meets this one's (grown by r mm),
+                               # with every net in the box ripped; the open nets go first, then the ripped ones
 
 
-def _reroute(router, plans, nets, rank):
-    """Route `nets` (already ripped) cleanly in routing order; {net: connections failing}."""
+def _reroute(router, plans, nets, rank, snap=None, frozen=frozenset(), depth=0):
+    """Route `nets` (already ripped) cleanly in routing order; {net: connections failing}.  With LAST_MILE_DEPTH
+    above `depth` (and `snap`, the try's snapshot), a net that fails cleanly is routed through the others' copper
+    instead, the nets it crosses are ripped (their copper first saved in `snap`) and routed again the same way, one
+    level deeper: the blockers are pushed along a chain (task 5R11)."""
     out = {}
     for net in sorted(nets, key=lambda n: (rank.get(n, 1 << 30), n)):
         res = route_net(router, plans[net], windows=LAST_MILE_WINDOWS)
+        if res["failed"] and snap is not None and depth < LAST_MILE_DEPTH:
+            router.rip([net])
+            res2 = route_net(router, plans[net], rip=LAST_MILE_RIP, windows=RIP_WINDOWS)
+            rec = router.routed.get(net, {"segs": [], "vias": []})
+            more = conflicts(router, net, rec["segs"], rec["vias"]) - set(frozen) - {net}
+            if len(res2["failed"]) < len(res["failed"]) and more and len(snap) + len(more) <= 2 * LAST_MILE_VICTIMS:
+                for v in sorted(more):
+                    snap.setdefault(v, _copy(router.routed.get(v)))
+                router.rip(sorted(more))
+                res = res2
+                out.update(_reroute(router, plans, more, rank, snap, frozen, depth + 1))
+            else:
+                router.rip([net])
+                res = route_net(router, plans[net], windows=LAST_MILE_WINDOWS)
         if res["failed"]:
             out[net] = len(res["failed"])
     return out
 
 
-def last_mile(router, plans, order, left, frozen=(), log=print):
+def last_mile(router, plans, order, left, frozen=(), log=print, on_gain=None):
     """Last-mile rip-up for the nets still failing (`left`: {net: connections failing}).  For each, in routing
     order, the tries are:
     - "crossed": route it through other nets' copper at LAST_MILE_RIP per point; rip the nets it crosses; route
@@ -1327,6 +1656,7 @@ def last_mile(router, plans, order, left, frozen=(), log=print):
     - "box" r: rip every other net with copper within r mm of its open airlines; route it cleanly first, then them.
     A try is kept only if the failing connections of the nets it touched fall; otherwise their copper is put back
     exactly.  Frozen nets are never ripped.  Repeats while a pass gains (at most LAST_MILE passes).
+    `on_gain(left)`, when given, is called after every kept try with the nets still failing (a checkpoint).
     Returns {"left": {net: failing}, "rows": [(net, try, victims, before, after, kept)]}."""
     rank = {n: k for k, n in enumerate(order)}
     left = {n: v for n, v in left.items() if v}
@@ -1335,17 +1665,35 @@ def last_mile(router, plans, order, left, frozen=(), log=print):
     t0 = time.time()
     for _ in range(LAST_MILE):
         gained = False
-        for net in sorted(left, key=lambda n: (rank.get(n, 1 << 30), n)):
-            if net not in left or net in frozen or net not in plans:
+        open_boxes = {}
+        if "group" in LAST_MILE_TRIES and LAST_MILE_GROUP_BOXES:
+            for n in sorted(left):
+                if n in plans and n not in frozen:
+                    b = _open_box(router, plans, n)
+                    if b is not None:
+                        open_boxes[n] = b
+        kinds = ([f"crossed x{c:g}" if c != 1 else "crossed" for c in LAST_MILE_CAP_SCALES]
+                 if "crossed" in LAST_MILE_TRIES else []) + (
+            [f"box {r:g}" for r in LAST_MILE_BOXES] if "box" in LAST_MILE_TRIES else []) + (
+            [f"group {r:g}" for r in LAST_MILE_GROUP_BOXES] if "group" in LAST_MILE_TRIES else [])
+        nets = sorted(left, key=lambda n: (rank.get(n, 1 << 30), n))
+        # each net's tries in turn, or (LAST_MILE_TIERED) each kind of try over every open net before the next,
+        # dearer kind: the cheap tries close what they can first (lenice d42: one net's box tries took 3 h each)
+        pairs = ([(net, kind) for kind in kinds for net in nets] if LAST_MILE_TIERED
+                 else [(net, kind) for net in nets for kind in kinds])
+        closed = set()
+        for net, kind in pairs:
+            if (net in closed or net not in left or net in frozen or net not in plans
+                    or (CLOSE_ONLY and net not in CLOSE_ONLY)):
                 continue
-            kinds = (["crossed"] if "crossed" in LAST_MILE_TRIES else []) + (
-                [f"box {r:g}" for r in LAST_MILE_BOXES] if "box" in LAST_MILE_TRIES else [])
-            for kind in kinds:
+            if True:
                 before_left = dict(left)
                 snap = {net: _copy(router.routed.get(net))}
                 router.rip([net])
-                if kind == "crossed":
-                    res = route_net(router, plans[net], rip=LAST_MILE_RIP, windows=RIP_WINDOWS)
+                if kind.startswith("crossed"):
+                    scale = float(kind.split("x")[1]) if " x" in kind else 1.0
+                    windows = tuple((w, int(cap * scale)) for w, cap in RIP_WINDOWS)
+                    res = route_net(router, plans[net], rip=LAST_MILE_RIP, windows=windows)
                     rec = router.routed.get(net, {"segs": [], "vias": []})
                     victims = conflicts(router, net, rec["segs"], rec["vias"]) - frozen - {net}
                     if len(res["failed"]) >= left[net] or len(victims) > LAST_MILE_VICTIMS:
@@ -1356,7 +1704,28 @@ def last_mile(router, plans, order, left, frozen=(), log=print):
                         snap[v] = _copy(router.routed.get(v))
                     router.rip(sorted(victims))
                     after = {net: len(res["failed"])} if res["failed"] else {}
-                    after.update(_reroute(router, plans, victims, rank))
+                    after.update(_reroute(router, plans, victims, rank, snap, frozen))
+                elif kind.startswith("group"):
+                    res = route_net(router, plans[net], windows=LAST_MILE_WINDOWS)
+                    if not res["failed"]:
+                        victims, after = set(), {}
+                    else:
+                        r = float(kind.split()[1])
+                        x0, y0, x1, y1 = failed_box(router, plans[net], res["failed"])
+                        box = (x0 - r, y0 - r, x1 + r, y1 + r)
+                        _restore(router, snap)
+                        group = {n for n in left if n != net and n not in frozen and n in plans and n in open_boxes
+                                 and _boxes_meet(box, open_boxes[n])}
+                        victims = (nets_in_box(router, box) | group) - frozen - {net}
+                        if len(victims) > LAST_MILE_VICTIMS or not victims:
+                            rows.append((net, kind, len(victims), left[net], None, False))
+                            continue
+                        for v in sorted(victims):
+                            snap[v] = _copy(router.routed.get(v))
+                        router.rip(sorted(victims | {net}))
+                        first = sorted(group | {net}, key=lambda n: (rank.get(n, 1 << 30), n))
+                        after = _reroute(router, plans, first, rank, snap, frozen)
+                        after.update(_reroute(router, plans, victims - group, rank, snap, frozen))
                 else:
                     res = route_net(router, plans[net], windows=LAST_MILE_WINDOWS)
                     if not res["failed"]:
@@ -1372,8 +1741,8 @@ def last_mile(router, plans, order, left, frozen=(), log=print):
                         for v in sorted(victims):
                             snap[v] = _copy(router.routed.get(v))
                         router.rip(sorted(victims | {net}))
-                        after = _reroute(router, plans, [net], rank)
-                        after.update(_reroute(router, plans, victims, rank))
+                        after = _reroute(router, plans, [net], rank, snap, frozen)
+                        after.update(_reroute(router, plans, victims, rank, snap, frozen))
                 touched = sorted(snap)
                 was = sum(before_left.get(n, 0) for n in touched)
                 now = sum(after.get(n, 0) for n in touched)
@@ -1386,13 +1755,122 @@ def last_mile(router, plans, order, left, frozen=(), log=print):
                         left.pop(n, None)
                     left.update(after)
                     gained = True
-                    break
+                    closed.add(net)
+                    if on_gain is not None:
+                        on_gain(dict(left))
+                    continue
                 _restore(router, snap)
         log(f"last-mile: {sum(left.values())} connections failing on {len(left)} nets, "
             f"{sum(1 for r in rows if r[5])} tries kept of {len(rows)}, {time.time() - t0:.0f} s")
         if not gained:
             break
     return {"left": left, "rows": rows}
+
+
+# ---- closing the last connections (task 5R11, owner 2026-12-18: the router itself closes the board) --------------
+# Escalating last-mile (see last_mile: LAST_MILE_DEPTH blocker chains, "group" tries) is the method.  Regional
+# negotiation was tried and dropped: on lenice d41 it went from 48 open to 150 and 141 (pcb-routing lessons).
+
+DIAG_ESCAPE_MM = 2.0           # diagnose_open: a pad end "escapes" when a path leaves this far from it
+DIAG_RIP = 0.01                # diagnose_open: the corridor search's cost per point of other nets' routed copper
+
+
+def _escape(router, net, cells, centre, reach, rip):
+    """True if a track of `net` can get from `cells` to the edge of the box `reach` mm round `centre` (grid point),
+    on any routing layer (other nets' routed copper passable at `rip` per point when rip > 0)."""
+    m = int(round(reach / STEP))
+    ci, cj = centre
+    ring = []
+    for d in range(-m, m + 1, 2):
+        for i, j in ((ci + d, cj - m), (ci + d, cj + m), (ci - m, cj + d), (ci + m, cj + d)):
+            if 0 <= i < router.nx and 0 <= j < router.ny:
+                ring.append((i, j))
+    ring = sorted(set(ring))
+    goals = [(k, i, j) for i, j in ring for k in range(len(ROUTE_LAYERS))]
+    aims = ring[::4] or ring
+    n, _, path = router.search(net, cells, goals, aims, [centre] + aims[:1], reach + 0.5, 400_000, rip=rip)
+    return path is not None
+
+
+def diagnose_open(router, plans, net):
+    """Why `net` has open connections (task 5R11): for each open airline (cluster not joined by a clean route), at
+    its two ends, whether a track can escape DIAG_ESCAPE_MM from the pad (with the routed copper; and, if not, with
+    other nets' routed copper ignored: a block by fixed copper (pads, fan-out, frozen nets) is a placement matter); then the
+    corridor: the cheapest route with other nets' routed copper nearly free (DIAG_RIP), its length, layers, vias and
+    the nets and layers whose copper lies on it.  The router's copper is left as it was.  Returns a dict:
+    {"net", "open", "ends": [{"xy", "escape", "escape_ignoring_routed"}], "corridor": {"found", "length", "layers",
+    "vias", "blockers": {net: [layer names]}}, "class": "pin-escape" | "pin-escape (fixed)" | "corridor" |
+    "corridor (fixed)" | "routes clean"}."""
+    plan = plans[net]
+    snap = {net: _copy(router.routed.get(net))}
+    router.rip([net])
+    res = route_net(router, plan, windows=LAST_MILE_WINDOWS)
+    if not res["failed"]:
+        _restore(router, snap)
+        return {"net": net, "open": 0, "ends": [], "corridor": {}, "class": "routes clean"}
+    failed = res["failed"]
+    joined = [ci for ci in range(len(plan.clusters)) if ci not in failed]
+    ends = []
+    for ci in failed:
+        aims = cluster_aims(router, plan.clusters[ci])
+        cells = cluster_cells(router, plan.clusters[ci])
+        others = [t for cj in joined for t in cluster_aims(router, plan.clusters[cj])]
+        near = min(others, key=lambda t: (min(_octile(a, t) for a in aims), t)) if others else None
+        for xy, cs in ((aims[0], cells), (near, None)):
+            if xy is None:
+                continue
+            if cs is None:            # the joined side's end: the cells of the cluster holding that point
+                cj = next(c for c in joined if xy in cluster_aims(router, plan.clusters[c]))
+                cs = cluster_cells(router, plan.clusters[cj])
+            ok = _escape(router, net, cs, xy, DIAG_ESCAPE_MM, 0.0)
+            ok_fixed = ok or _escape(router, net, cs, xy, DIAG_ESCAPE_MM, DIAG_RIP)
+            ends.append({"xy": [round(xy[0] * STEP, 2), round(xy[1] * STEP, 2)], "escape": ok,
+                         "escape_ignoring_routed": ok_fixed})
+    # the corridor: other nets' routed copper nearly free
+    router.rip([net])
+    res2 = route_net(router, plan, rip=DIAG_RIP, windows=LAST_MILE_WINDOWS)
+    rec = router.routed.get(net, {"segs": [], "vias": []})
+    blockers = {}
+    for k, a, b in rec["segs"]:
+        for other in sorted(conflicts(router, net, [(k, a, b)], [])):
+            blockers.setdefault(other, set()).add(ROUTE_LAYERS[k])
+    for v in rec["vias"]:
+        for other in sorted(conflicts(router, net, [], [v])):
+            blockers.setdefault(other, set()).add("via")
+    corridor = {"found": len(res2["failed"]) < len(failed), "open_ignoring_routed": len(res2["failed"]),
+                "length": round(copper_length(rec), 2), "layers": sorted({ROUTE_LAYERS[k] for k, _, _ in rec["segs"]}),
+                "vias": len(rec["vias"]),
+                "blockers": {n: sorted(v) for n, v in sorted(blockers.items())}}
+    _restore(router, snap)
+    if any(not e["escape_ignoring_routed"] for e in ends):
+        kind = "pin-escape (fixed)"
+    elif any(not e["escape"] for e in ends):
+        kind = "pin-escape"
+    elif res2["failed"]:
+        kind = "corridor (fixed)"
+    else:
+        kind = "corridor"
+    return {"net": net, "open": len(failed), "ends": ends, "corridor": corridor, "class": kind}
+
+
+CLOSE_ONLY = ()                # nets last_mile tries (a development aid: () means every open net)
+
+
+def _boxes_meet(a, b):
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def _open_box(router, plans, net):
+    """mm box round `net`'s open airlines (failed_box), found by routing it again cleanly; its copper comes back.
+    None if that clean route joins every cluster (the copper is then left as routed)."""
+    snap = {net: _copy(router.routed.get(net))}
+    router.rip([net])
+    res = route_net(router, plans[net], windows=LAST_MILE_WINDOWS)
+    if not res["failed"]:
+        return None
+    box = failed_box(router, plans[net], res["failed"])
+    _restore(router, snap)
+    return box
 
 
 VIA_OPT_COST = 0.0             # > 0: per-net via optimiser at this via cost (mm-equivalent); 0: off
@@ -1448,7 +1926,7 @@ TUNABLES = ("BEND_COST", "VIA_COST", "HEURISTIC_WEIGHT", "AGAINST_GRAIN", "WINDO
             "PRES_MAX", "NEG_HIST_STEP", "NEG_ITERATIONS", "KEEP_COMPLETE", "NEG_PLATEAU", "NEG_PLATEAU_GAIN",
             "PROGRESS_EVERY", "LAST_MILE", "LAST_MILE_RIP", "LAST_MILE_BOXES", "LAST_MILE_VICTIMS",
             "LAST_MILE_WINDOWS", "LAST_MILE_TRIES", "VIA_OPT_COST", "VIA_OPT_LONGER", "VIA_OPT_SLACK",
-            "VIA_OPT_LOG_EVERY")
+            "VIA_OPT_LOG_EVERY", "LAST_MILE_DEPTH", "LAST_MILE_GROUP_BOXES", "LAST_MILE_CAP_SCALES", "LAST_MILE_TIERED", "CLOSE_ONLY")
 
 
 def _typed(name, value, default):

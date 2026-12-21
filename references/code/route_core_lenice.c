@@ -1,4 +1,3 @@
-/* Reference copy from ~/Devel/lenice/tools/route_core.c at 8d84343 (copied 2026-12-15; task 5R8, review clean). Project-bound. */
 /* route_core.c: the fast part of tools/grid_route.py, the Amidoodle board's scripted 45-degree router.
 
    Search and clearance fields in C, loaded through ctypes by KiCad's Python (which has no numpy). grid_route.py
@@ -305,6 +304,9 @@ typedef struct {
     const uint8_t *lok;          /* layers this net may use */
     const int *ov;               /* the net's own vias (i, j), nov of them: a new via keeps ovr points from each */
     int nov, ovr;
+    int pnet;                    /* pair routing: the partner line's net (-1: off); its ROUTED copper attracts */
+    unsigned pfar;               /* a point is "beside the partner" when the partner's copper is within this (um) */
+    double ppen;                 /* extra cost per mm on points not beside the partner */
 } Ctx;
 
 /* extra cost of standing on (l, i, j) at the end of an orthogonal (dg 0) or diagonal (dg 1) step, or -1 if
@@ -338,6 +340,12 @@ static inline double cellcost(Ctx *c, int l, int i, int j, int dg) {
         float own = (r->n1 != (unsigned)c->net && r->d1 < rr) ? g->ripc[r->n1] : 0;
         if (own >= 1000) return -1;              /* a settled net: no longer rippable */
         cost += own > c->rip ? own : c->rip;
+    }
+    if (c->pnet >= 0) {
+        /* pair routing (task 5R11): a cost on every point the partner's copper is not next to, so the second line
+           of a pair runs beside the first wherever it can (a penalty, not a bonus: A* needs no negative costs) */
+        int near = (r->n1 == (unsigned)c->pnet && r->d1 <= c->pfar) || (r->n1 == (unsigned)c->net && r->d2 <= c->pfar);
+        if (!near) cost += c->ppen * g->step * (dg ? M_SQRT2 : 1.0);
     }
     return cost;
 }
@@ -389,6 +397,7 @@ static int own_via_at(Ctx *c, int i, int j) {
         [10 + l] preferred axis of layer l: 0 none, 1 horizontal, 2 vertical (l < 4),
         [16..19] margins (um) added to rt: against FIXED copper on an orthogonal / a diagonal step, against ROUTED
         copper on an orthogonal / a diagonal step (see cellcost),
+        [20] partner net for pair routing (-1: off), [21] its "beside" distance (um), [22] cost per mm away from it,
         [14] chamfer points of a compact mitred 90 when the chamfer runs orthogonal, [15] when diagonal (0: off):
         a 45-degree turn, the chamfer, a second 45-degree turn the same way, then kmin points.  Two same-way
         turns cannot make a jog, so the chamfer only needs the track width (trackgeom merges shorter ones).
@@ -405,7 +414,8 @@ int g_search(Grid *g, int net, int rt, int rv, int x0, int y0, int x1, int y1, c
     uint8_t lok[NL_MAX];
     for (int l = 0; l < NL; l++) lok[l] = ((int)prm[8] >> l) & 1;
     Ctx c = {g, net, rt, rv, x0, y0, W, H, {rt + (int)prm[16], rt + (int)prm[17]},
-             {rt + (int)prm[18], rt + (int)prm[19]}, ea, prm[3], prm[4], lok, ov, nov, ovr};
+             {rt + (int)prm[18], rt + (int)prm[19]}, ea, prm[3], prm[4], lok, ov, nov, ovr,
+             (int)prm[20], (unsigned)prm[21], prm[22]};
     size_t ncell = (size_t)NL * W * H, nst = ncell * 9;
     if (nst > g->cap) {
         free(g->g); free(g->stamp); free(g->parent); free(g->mitre);
