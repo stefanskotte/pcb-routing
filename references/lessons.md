@@ -624,3 +624,29 @@ in about ten runs; what made the difference, in order of effect:
   proves the copper is unchanged: same copper hash (6a46c8e4...), DRC 0/0, checker PASS (about 15 min of routing).
 - JLC Economic PCBA hand-solders through-hole parts on the top side for a per-joint fee, so a THT connector does not
   force Standard PCBA. Its CPL position is the footprint origin; have them confirm placement.
+
+### Making a bottom-pad (LGA) module hand-solderable on a routed board (webadf rev E, Sterling-LWB+, 2026-12-21)
+- Owner, 2026-12-21: "can we do anything ease the soldering of those modules I have here then? - like expose a little
+  more pad". The datasheet footprint kept every pad 0.37 mm inside the module's outline, and six GND pads sat in the middle.
+- **Measure room per pad first, counting same-net pads as obstacles.** A clearance check that skips same-net copper
+  (as DRC does) said pads 9, 11, 22 and 23 had 0.4-1.7 mm of room. In fact a same-net 0402 sat right at the module edge
+  by each one (0.00-0.09 mm after lengthening). Running a pad into a same-net 0402's pad leaves the resistor on
+  lopsided pads, which tombstones in reflow.
+- **What worked:**
+  - Lengthen only the connected pads that have room: 15 of 47, 0.9 mm (0.53 mm past the body), or 0.67 mm where the
+    board edge (0.2 mm copper clearance) stops them.
+  - Give connected pads with no room, and the centre GND pads, a plated 0.4 mm hole (0.76 mm square ring, mask open on
+    both sides) to solder from the back: 12 of 47.
+  - Leave NC pads at the datasheet size.
+  - DRC stayed at 0 errors with no track moved by hand.
+- **Courtyard: draw it round the pads, not as a bigger rectangle.** The rectangle round the long pads overlapped 7 parts.
+  The datasheet's own rectangle plus 0.1 mm round each long pad (a SHAPE_POLY_SET union, written as an fp_poly)
+  overlapped none. A 0.25 mm margin still overlapped 4 parts that the placement puts at the module edge on purpose.
+- **Silkscreen:** a full outline crosses the long pads. Corner marks clear of the pads, with the pad-1 mark moved out past them.
+- **A rebuild changes every track's UUID** (see "Byte-identical files need seeded UUIDs" above), so a full rebuild gave
+  an 8,600-line diff. Instead:
+  - splice only the module's block from the rebuilt board into the committed one, keeping its UUID;
+  - apply the handful of tracks the build steps re-derived (8 here: GND stubs routed from the long pads' new centres);
+  - refill zones and check that the build still reproduces the board (copper hash).
+  The real diff was the module plus zone fills.
+- Write the footprint change as a script that rebuilds from the datasheet positions, so a second run changes nothing.
