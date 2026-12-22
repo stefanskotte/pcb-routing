@@ -539,6 +539,14 @@ Owner, 2026-12-18: the router itself must close the board ("make this skill do i
   or drop the tiers that measure no gain before the run.
   - lenice now does the first: `--close` writes `checkpoint.kicad_pcb` (temporary file, then rename) after every
     kept gain, and a stopped run resumes with `--from-board --close` on it.
+  - d42-close3 ran without it (it started before the checkpoint code) and its 24 gains were lost when the owner
+    stopped routing. Never start a long close run on code that cannot checkpoint.
+- **Crossed tries only, at 1x and 5x caps, tiered, depth 2 (d42-close3, 50 open at start):**
+  - pass 1: 11 kept in 25.5 h, 50 -> 38;
+  - pass 2: 10 kept in another 17 h, 38 -> 26;
+  - pass 3: nothing more in the 1.2 h before it was stopped.
+  - The gains grow slowly but steadily while a pass still keeps tries. Each pass costs the same time whatever it
+    gains, so watch the gains per hour, not the count.
 
 ### Diagnose each leftover before choosing the next method (lenice 5R11, 2026-12-21)
 Tool: `references/code/diagnose_leftovers_lenice.py` with `diagnose_open` in `grid_route_lenice.py`. For each open
@@ -569,6 +577,55 @@ On d42 (50 open on 37 nets), the run took about 25 min:
   1 -> 2, all undone. The moved nets found no other room. A few blockers on one layer does not mean room elsewhere:
   round a fine-pitch QFN the other layers are full too. Check free capacity on the other layers before building a
   move-the-blockers method.
+
+### Part nudges on a routed board: move only the part and its own fan-out (lenice 5R11, 2026-12-22)
+A part nudge moves a small passive or decap by 0.25-1 mm within every placement rule, then re-routes what the move
+disturbs. It is kept only if DRC's open count falls with no error. The nudges are committed placement input
+(a variant's `nudges`), so the board can be rebuilt.
+- **Keep the routed board and move only the part, with its own fan-out** (the locked stubs that start in its pads,
+  and the vias at their ends). Then re-route only the nets the move disturbs: the part's own nets, and any net whose
+  tracks or vias no longer clear the moved copper.
+- **Two ways that failed, both measured:**
+  - Re-routing every net within 4 mm of the part ripped 116 nets a try round a QFN: 2 tries in 6.5 h, both worse.
+  - Rebuilding the board from the nudged placement re-made the fan-out of the whole board slightly differently,
+    and the first try ripped 514 nets.
+- **Watch the first try's rip count.** It should be a handful of nets. Hundreds means the try is not local: stop
+  and fix the method before spending hours on it.
+- Not measured to the end on lenice. The owner stopped routing for a layout redesign before the first sound smoke
+  finished.
+
+### When to stop closing and go back to placement (lenice 5R11, 2026-12-22)
+Owner, 2026-12-22: stop routing and redesign the layout. These measured signals say the router has reached
+saturation and the placement is the limit:
+- **The tiers have stopped gaining:**
+  - d42-close2: nothing in 24 h after its first 16 h;
+  - the 25x cap tier gained nothing in 9 h;
+  - every box rip was worse;
+  - a close pass that keeps no try.
+  - Stop after one full pass without a kept try, or when a tier has gained nothing for as long as the cheap tiers
+    took.
+- **The diagnosis classes show placement problems** (`diagnose_leftovers` on d42, 50 open on 37 nets):
+  - a pin-escape blocked by fixed copper (ICE6): it cannot route whatever the router does;
+  - pin-escapes and short corridors in one cluster whose every layer is full (the RP2350 QFN and HDMI parts: 7-9
+    mm corridors, 7-8 blocking nets on B.Cu). Moving the blockers off the corridor closed 0 of 6;
+  - long corridors (67-210 mm) through 27-88 nets each: congestion across the board, not one bad spot.
+- When most leftovers are dense clusters plus fixed blocks, closing methods only trade one open connection for
+  another. Change the placement and route again.
+
+### Placement for a router that must close the board itself (lenice 5R11 diagnosis, for the redesign, 2026-12-22)
+What the leftover diagnosis says a dense board's placement must give the router:
+- **Escape room round fine-pitch QFNs.** On lenice the RP2350 (QFN, 0.4 mm pitch), its decaps, the HSTX resistors
+  and the HDMI glue parts were packed so tightly that every layer was full within a few mm of the pins:
+  - 15 of 37 open nets were pin-escapes;
+  - the HDMI cluster's corridors were 7-9 mm long with 7-8 nets on them.
+  - Keep a ring free of other parts and vias round such a QFN, wide enough for one via per signal pin. Put its
+    passives just outside that ring, not packed against the pins.
+- **Corridor capacity for the long bus nets.** 17 leftovers were long corridors across the board (address, data
+  and control lines between the CPU, RAM, CIA and floppy parts). Their routes crossed 27-88 other nets.
+  - Place the bus ends so the buses run in parallel bands with free inner-layer width.
+  - Check a placement with a window smoke and `leftover_grid` (median airline) before a full run.
+- **No pin boxed in by fixed copper:** ICE6's pad had no way out even with every routed net removed. Run
+  `diagnose_leftovers`, or an escape check on the unrouted board, to catch these before routing.
 
 ### Ideas from Freerouting's source worth porting (research 2026-12-12; full notes in lenice freerouting-research.md)
 - **Last-mile rip-up** (`LastMileBlockerRipup`, `RetryNeighbourhood`, `BoardHistory`). When the leftovers each

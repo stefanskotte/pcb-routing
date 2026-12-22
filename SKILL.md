@@ -112,6 +112,10 @@ can share it. A project that needs it in its own tests copies `scripts/` and nam
    3. the per-net via optimiser;
    4. straighten, then repair the planes;
    5. a second last-mile pass on whatever the repair left failing.
+   6. Then close on the saved board (lenice `--from-board --close`, a checkpoint after every kept gain). Run
+      `diagnose_leftovers` first, then cheap tries over every open net before dear ones: crossed at 1x and 5x caps,
+      then the others. Stop at saturation: a pass without a kept try, or dense clusters and fixed blocks in the
+      diagnosis (`references/lessons.md`, "When to stop closing").
 5. **If leftovers remain, look at placement, not the router.**
    1. Run `scripts/leftover_grid.py` on the result.
    2. If the leftovers cluster in one or two cells, build a placement variant that spreads only that spot: an escape

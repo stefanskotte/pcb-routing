@@ -1612,7 +1612,8 @@ LAST_MILE_BOXES = (1.0, 3.0)   # mm round the open airlines: the "box" tries, sm
 LAST_MILE_VICTIMS = 16         # at most this many other nets ripped in one try
 LAST_MILE_WINDOWS = WINDOWS + ((60.0, 20_000_000),)
 LAST_MILE_TRIES = ("crossed", "box")   # which tries, in this order ("box" stands for every LAST_MILE_BOXES size,
-                               # "group" for every LAST_MILE_GROUP_BOXES size)
+                               # "group" for every LAST_MILE_GROUP_BOXES size; "reserve": the corridor's nets moved
+                               # off it, to another layer or sideways, then the open net routed into the room)
 LAST_MILE_CAP_SCALES = (1.0,)  # "crossed" tries at RIP_WINDOWS' caps times each of these, in turn: a long airline's
                                # search is cut off by the caps before it is blocked (lenice d41: x5 closed 3 of 4 nets)
 LAST_MILE_TIERED = False       # True: each kind of try over every open net before the next kind (cheapest first)
@@ -1675,7 +1676,8 @@ def last_mile(router, plans, order, left, frozen=(), log=print, on_gain=None):
         kinds = ([f"crossed x{c:g}" if c != 1 else "crossed" for c in LAST_MILE_CAP_SCALES]
                  if "crossed" in LAST_MILE_TRIES else []) + (
             [f"box {r:g}" for r in LAST_MILE_BOXES] if "box" in LAST_MILE_TRIES else []) + (
-            [f"group {r:g}" for r in LAST_MILE_GROUP_BOXES] if "group" in LAST_MILE_TRIES else [])
+            [f"group {r:g}" for r in LAST_MILE_GROUP_BOXES] if "group" in LAST_MILE_TRIES else []) + (
+            ["reserve"] if "reserve" in LAST_MILE_TRIES else [])
         nets = sorted(left, key=lambda n: (rank.get(n, 1 << 30), n))
         # each net's tries in turn, or (LAST_MILE_TIERED) each kind of try over every open net before the next,
         # dearer kind: the cheap tries close what they can first (lenice d42: one net's box tries took 3 h each)
@@ -1705,6 +1707,45 @@ def last_mile(router, plans, order, left, frozen=(), log=print, on_gain=None):
                     router.rip(sorted(victims))
                     after = {net: len(res["failed"])} if res["failed"] else {}
                     after.update(_reroute(router, plans, victims, rank, snap, frozen))
+                elif kind == "reserve":
+                    # reserve the open net's corridor (its cheapest route with others' copper almost free): the
+                    # nets on it are routed again with a cost on the corridor, so they move off it, to another layer
+                    # or sideways, and then the open net is routed cleanly into the room (task 5R11)
+                    res = route_net(router, plans[net], rip=DIAG_RIP, windows=LAST_MILE_WINDOWS)
+                    rec = router.routed.get(net, {"segs": [], "vias": []})
+                    victims = conflicts(router, net, rec["segs"], rec["vias"]) - frozen - {net}
+                    if len(res["failed"]) >= left[net] or not victims or len(victims) > LAST_MILE_VICTIMS:
+                        _restore(router, snap)
+                        rows.append((net, kind, len(victims), left[net], None, False))
+                        continue
+                    lane = _corridor_cells(router, net, rec)
+                    for v in sorted(victims):
+                        snap[v] = _copy(router.routed.get(v))
+                    router.rip(sorted(victims | {net}))
+                    hist = router.history_bytes()
+                    for k, i, j in lane:
+                        router.core.g_hist_add(router.g, k, i, j, RESERVE_UM, 65000)
+                    after = {}
+                    for v in sorted(victims, key=lambda n: (rank.get(n, 1 << 30), n)):
+                        # from the second window up: a small window finds the way along the corridor (dear, but
+                        # found) and stops there, never seeing the way round it
+                        r2 = route_net(router, plans[v], hist=RESERVE_WEIGHT,
+                                       windows=LAST_MILE_WINDOWS[1:] or LAST_MILE_WINDOWS)
+                        if r2["failed"]:
+                            after[v] = len(r2["failed"])
+                    router.set_history(hist)
+                    r1 = route_net(router, plans[net], windows=LAST_MILE_WINDOWS)
+                    if r1["failed"]:
+                        after[net] = len(r1["failed"])
+                    retry = sorted(n for n in after if n != net)
+                    if retry:                      # a victim that found no way off the corridor: plainly, last
+                        router.rip(retry)
+                        for v in retry:
+                            r2 = route_net(router, plans[v], windows=LAST_MILE_WINDOWS)
+                            if r2["failed"]:
+                                after[v] = len(r2["failed"])
+                            else:
+                                after.pop(v)
                 elif kind.startswith("group"):
                     res = route_net(router, plans[net], windows=LAST_MILE_WINDOWS)
                     if not res["failed"]:
@@ -1773,6 +1814,28 @@ def last_mile(router, plans, order, left, frozen=(), log=print, on_gain=None):
 
 DIAG_ESCAPE_MM = 2.0           # diagnose_open: a pad end "escapes" when a path leaves this far from it
 DIAG_RIP = 0.01                # diagnose_open: the corridor search's cost per point of other nets' routed copper
+
+
+RESERVE_UM = 400               # "reserve" tries: history (um) put on the open net's corridor while the nets on it...
+RESERVE_WEIGHT = 0.005         # ...are routed again at this history weight (mm per um): 2 mm a corridor point
+RESERVE_REACH = 0.3            # mm round the corridor's copper that is reserved (about a track and its clearance)
+
+
+def _corridor_cells(router, net, rec):
+    """{(layer, i, j)} within RESERVE_REACH of `rec`'s copper: its segments on their layer, its vias on every layer."""
+    r = int(math.ceil(RESERVE_REACH / STEP))
+    disc = [(di, dj) for di in range(-r, r + 1) for dj in range(-r, r + 1) if di * di + dj * dj <= r * r]
+    out = set()
+    pts = []
+    for k, a, b in rec["segs"]:
+        pts += [(k, i, j) for k, i, j in router._seg_cells(k, a, b)]
+    for i, j in rec["vias"]:
+        pts += [(k, i, j) for k in range(len(ROUTE_LAYERS))]
+    for k, i, j in pts:
+        for di, dj in disc:
+            if 0 <= i + di < router.nx and 0 <= j + dj < router.ny:
+                out.add((k, i + di, j + dj))
+    return sorted(out)
 
 
 def _escape(router, net, cells, centre, reach, rip):

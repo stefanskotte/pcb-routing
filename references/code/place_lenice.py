@@ -1,4 +1,3 @@
-# Reference copy from ~/Devel/lenice/tools/place.py at 28a931e (copied 2026-12-15; task 5R10 local placement mode, pending review). Project-bound: adapt it, it does not run from here.
 #!/usr/bin/env python3
 """Generate tools/placement.csv from fixed parts, a floorplan and a legaliser.
 
@@ -69,6 +68,9 @@ import build_pcb  # noqa: E402
 FIXED = TOOLS / "placement_fixed.csv"
 DATA = TOOLS / "place_data.json"
 OUTPUT = TOOLS / "placement.csv"
+# The variant the repository board is built from (task 5R11 ruling 2; build_pcb.PLACEMENT_FILE).  The others are
+# committed history: A, B and C predate the HDMI block in the netlist; A2 is A2H's base; AH is A's HDMI block.
+DEFAULT_VARIANT = "A2H"
 BOARD = 170.0
 EDGE = 0.5                      # SMD courtyard to board edge
 GRID = 0.25
@@ -385,11 +387,16 @@ class Grid:
                     seen.add(id(entry))
                     yield entry
 
-    def hit(self, box, side, ignore=None, gap=0.0):
+    def hit(self, box, side, ignore=None, gap=0.0, port=None):
+        """The first tag whose box the given box (grown by `gap`) overlaps, None if none.  `port`: that port's own
+        band ("keepout-PORT") does not count (its listed ESD part, see "port_parts"); the gaps between ports and the
+        hole rings still do."""
         cells = self.cells[self.layer(side)]
         x0, y0, x1, y1 = box[0] - gap, box[1] - gap, box[2] + gap, box[3] + gap
         for key in self._keys(box):
             for b, tag in cells.get(key, ()):
+                if port and tag == f"keepout-{port}":
+                    continue
                 if tag != ignore and x0 < b[2] and b[0] < x1 and y0 < b[3] and b[1] < y1:
                     return tag
         return None
@@ -490,6 +497,9 @@ class Placer:
         self.clear = dict(data.get("clear", {}))   # ref -> front-side clearance, mm (connector housings, fingers)
         self.clear_grid = Grid()   # those clearances, front side, tagged by ref
         self.top = data.get("top_only")
+        # a port's own ESD part may stand in that port's keep-out (owner 2026-12-11: "3 mm clear round a port's
+        # courtyard on the board side, with the port's own ESD or filter parts as listed exceptions")
+        self.port_parts = dict((data.get("local") or {}).get("port_parts", {}))
         self.via_room = float(data.get("via_room", 0.0))
         self.via_parts = set()     # parts whose plane pad fans out to a via: see needs_via_room
         if self.via_room:
@@ -498,6 +508,11 @@ class Placer:
                     self.via_parts.add(part.ref)
                     self.clear[part.ref] = max(self.clear.get(part.ref, 0.0), self.via_room)
         self.decap_refs = set()    # filled in run(): parts allowed inside a ring
+        # state of the placing in progress (5R10 review M1: declared here, not set ad hoc)
+        self.skip_rings = False    # legal() leaves the escape rings out (run_local, a base part kept in place)
+        self.decap_for = None      # the IC whose decap find_decap_spot is placing, if any
+        self.decap_under_ic = False   # find_decap_spot tries the IC's other side first (local mode)
+        self.pins_taken = {}       # (IC ref, supply pin) -> caps already serving it
         self.setup_nets()
         self.setup_tall()
         self.setup_obstacles()
@@ -669,7 +684,7 @@ class Placer:
             return False
         if not part.both_sides and side == "B":
             return False
-        if self.grid.hit(box, side, ignore, COURTYARD_GAP + self.halo):
+        if self.grid.hit(box, side, ignore, COURTYARD_GAP + self.halo, port=self.port_parts.get(part.ref)):
             return False
         if side == "B":
             if self.pad_grid.hit(box, "B", ignore, self.halo):
@@ -684,7 +699,7 @@ class Placer:
             return False
         if side == "F" and part.ref in self.via_parts and self.over_big_back_part(box):
             return False
-        return getattr(self, "skip_rings", False) or self.ring_clear(part, x, y, rot, side)
+        return self.skip_rings or self.ring_clear(part, x, y, rot, side)
 
     def put(self, part, x, y, rot, side):
         part.x, part.y, part.rot, part.side = x, y, rot, side
@@ -979,8 +994,10 @@ class Placer:
             # ring is refused where one put before it is not), so a kept part is checked without them: what can
             # have changed is the courtyards and keep-outs (a new footprint, a new port band)
             self.skip_rings = True
-            ok = self.legal(part, x, y, rot, side)
-            self.skip_rings = False
+            try:
+                ok = self.legal(part, x, y, rot, side)
+            finally:
+                self.skip_rings = False
             if ok:
                 self.put(part, x, y, rot, side)
                 placed.add(ref)
@@ -1268,9 +1285,9 @@ class Placer:
         """Back-side first: best spot with the rail pad within DECOUPLE_RADIUS of (px, py)."""
         best = None
         sides = ("F", "B") if self.top_only(part) else ("B", "F")
-        ic = getattr(self, "decap_for", None)
+        ic = self.decap_for
         ic_side = self.parts[ic].side if ic else None
-        if getattr(self, "decap_under_ic", False) and ic_side:
+        if self.decap_under_ic and ic_side:
             sides = ("F", "B") if ic_side == "B" else ("B", "F")      # the other side first: under the IC
         for side in sides:
             if side == "B" and not part.both_sides:
@@ -1306,6 +1323,54 @@ class Placer:
                 dx, dy = part.fp.pad_at(entry, rot, side)
                 return math.hypot(x + dx - px, y + dy - py)
         return 1e9
+
+    # ---- part nudges (task 5R11) ---------------------------------------------------
+    NUDGE_MAX_AREA = LOCAL_LIFT_MAX_AREA      # only small parts (passives, decaps) are nudged
+
+    def nudgeable(self, part):
+        """A small, movable, placed part: not fixed or anchored, not an IC, under NUDGE_MAX_AREA mm2 of
+        courtyard."""
+        return (part.ref not in self.fixed and part.ref not in self.data.get("anchors", {})
+                and not re.match(r"(U|X\d|HY|J|CN|BT|SW|Y)", part.ref)
+                and self.box_area(part) < self.NUDGE_MAX_AREA and part.x is not None)
+
+    def nudge_ok(self, part, x, y, rot, side):
+        """Every placement rule for moving `part` (already put) to (x, y, rot, side): legal there with the part
+        itself ignored (courtyards, keep-outs, the board edge, back-side and height rules, escape rings, through-hole
+        pads), and, for a decoupling cap, its rail pad still within DECOUPLE_RADIUS of the supply pin it was
+        nearest to (the 5 mm rule of test_decoupling_close)."""
+        if not self.nudgeable(part):
+            return False
+        old = (part.x, part.y, part.rot, part.side)
+        rail = self.rail_of(part)
+        pin = None
+        if rail:
+            pins = [(self.rail_pad_dist(part, *old, *self.pin_pos(r, q)), r, q) for r, q in self.supply_pins(rail)
+                    if self.parts[r].x is not None]
+            pin = min(pins)[1:] if pins else None
+        self.lift(part)
+        try:
+            ok = self.legal(part, x, y, rot, side, ignore=part.ref)
+        finally:
+            self.put(part, *old)
+        if ok and pin is not None:
+            ok = self.rail_pad_dist(part, x, y, rot, side, *self.pin_pos(*pin)) <= DECOUPLE_RADIUS - 0.1
+        return ok
+
+    def apply_nudges(self, nudges):
+        """Move each part of `nudges` {ref: [x, y, rot, side]} there, each checked by nudge_ok first (in reference
+        order); raises on a nudge that breaks a rule.  Returns the refs moved."""
+        done = []
+        for ref in sorted(nudges, key=build_pcb.natural_key):
+            part = self.parts[ref]
+            x, y, rot, side = nudges[ref]
+            if not self.nudge_ok(part, float(x), float(y), int(rot), side):
+                raise SystemExit(f"nudge {ref} to {nudges[ref]} breaks a placement rule")
+            self.lift(part)
+            self.put(part, float(x), float(y), int(rot), side)
+            self.pad_cache[ref] = self.pads_abs(part)
+            done.append(ref)
+        return done
 
     # ---- simulated annealing -------------------------------------------------
     def decap_ok(self, part, x, y, rot, side):
@@ -1640,15 +1705,15 @@ def read_placement(path):
                 for r in csv.DictReader(handle)}
 
 
-def changed_footprints(parts, board_file=None):
-    """Refs whose footprint in the design differs from the one on the committed board (a new part under an old
-    ref, as J1500 USB-A -> HDMI-A in 5R9)."""
-    text = Path(board_file or build_pcb.BOARD_FILE).read_text(encoding="utf-8")
-    on_board = {}
-    for m in re.finditer(r'\(footprint "([^"]+)".*?\(property "Reference" "([^"]+)"', text, re.S):
-        on_board.setdefault(m.group(2), m.group(1))
-    return sorted((r for r, p in parts.items() if r in on_board and on_board[r] != p.fp.name),
-                  key=build_pcb.natural_key)
+def changed_footprints(parts, local):
+    """Refs that keep their ref under a new footprint (a new part under an old ref, as J1500 USB-A -> HDMI-A in
+    5R9): the variant's "changed" list (5R10 review M2: an explicit input, not read off the committed board, whose
+    state would otherwise feed the placement).  Each must be a part of the design."""
+    changed = sorted(local.get("changed", ()), key=build_pcb.natural_key)
+    unknown = [r for r in changed if r not in parts]
+    if unknown:
+        raise SystemExit(f"\"changed\" names parts not in the design: {unknown}")
+    return changed
 
 
 def local_main(argv, data, variant, netlist, seed):
@@ -1658,8 +1723,10 @@ def local_main(argv, data, variant, netlist, seed):
     base = read_placement(output_for(local["base"]))
     parts, nets, meta = load_design(netlist)
     placer = Placer(parts, nets, meta, data, read_fixed(), random.Random(seed))
-    changed = changed_footprints(parts)
+    changed = changed_footprints(parts, local)
     result = placer.run_local(base, local, changed)
+    # part nudges (task 5R11): small moves the router's closing step found, each checked against every rule
+    result["nudged"] = placer.apply_nudges(local.get("nudges", {}))
     report = placer.report()
     report["local"] = {"base": local["base"], "changed_footprints": changed, **result}
     print(json.dumps(report, indent=2))
@@ -1675,7 +1742,7 @@ def output_for(variant):
 def main(argv):
     seed = int(argv[argv.index("--seed") + 1]) if "--seed" in argv else DEFAULT_SEED
     sweeps = int(argv[argv.index("--sweeps") + 1]) if "--sweeps" in argv else DEFAULT_SWEEPS
-    variant = argv[argv.index("--variant") + 1] if "--variant" in argv else "A"
+    variant = argv[argv.index("--variant") + 1] if "--variant" in argv else DEFAULT_VARIANT
     data_file = Path(argv[argv.index("--data") + 1]) if "--data" in argv else DATA
     data = variant_data(json.loads(data_file.read_text(encoding="utf-8")), variant)
     netlist = argv[argv.index("--netlist") + 1] if "--netlist" in argv else None
