@@ -745,3 +745,27 @@ in about ten runs; what made the difference, in order of effect:
   - refill zones and check that the build still reproduces the board (copper hash).
   The real diff was the module plus zone fills.
 - Write the footprint change as a script that rebuilds from the datasheet positions, so a second run changes nothing.
+
+### A cable adapter needs no router when the pin orders agree (DE10-Nano carrier rev 2, 2026-12-23)
+- Two rows of connector pins in the same left-to-right order can always be joined on one layer. `scripts/bus_fan.py`
+  computes it: pin, 45-degree diagonal, horizontal lane, 45-degree corner, target. 74 nets in two fans plus 8 scripted
+  links on a 145 x 132 mm board: 0 unconnected, DRC 0, checker PASS on the first build, 10 s per build, no vias in the fans.
+  Rev 1 took an autorouter 9 minutes and left necked-down tracks. Check the pin orders before starting any router; if they
+  disagree in a few nets only, fan the rest and script or A*-route those few.
+- The header beyond a two-row connector: a trace to the inner row goes down between two outer pins and ends in one
+  45-degree step into its pin. Lines that pass the connector's end are just more targets of the same fan.
+- If two connectors are the same thing turned by 180 degrees, compute one side and turn it. One position constant then
+  moves connector, board edge, cable header and traces together; test the build with two other values of it.
+- **Byte-identical output needed one more load and save.** After the UUIDs were rewritten to stable ones and the board was
+  saved once, two builds held the same lines in a different order. A second LoadBoard/SaveBoard settled it.
+
+### Find a mechanical drawing's origin before using its numbers (DE10-Nano carrier, 2026-12-23)
+- A dimension table was read with (0, 0) at the board's corner; the "0" leader lines end on the centre of a mounting
+  hole. The table then seemed to contradict itself, a header's inner row was taken for its outer row, and the built
+  board's socket was 2.54 mm off. Every pad test passed, because the test parsed the same wrong notes.
+- Follow each leader line at 400 dpi to the feature it ends on, the "0" ones first. A coordinate outside the outline, or a
+  table that contradicts the drawing, means the origin is wrong: stop there.
+- Check with a number from another source: overall size (here 68.59 mm = 65.41 + 3.18), a symmetry, or one caliper
+  measurement between two connectors on the real board. A paper print at 1:1 on the real board catches it before fab.
+- Undimensioned bodies on the same drawing can be measured from the render once the scale is known. That found a
+  0.5 mm overlap of the board with a neighbouring shroud that a guessed "keep clear of x > 78" rule had let through.

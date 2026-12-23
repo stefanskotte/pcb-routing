@@ -102,5 +102,29 @@ class LeftoverGrid(unittest.TestCase):
             os.unlink(f.name)
         self.assertEqual([c for c, _ in cells], [(80, 80), (80, 85), (150, 20)])
 
+class BusFan(unittest.TestCase):
+    def test_planar_45_and_spaced(self):
+        import bus_fan
+        import math
+        xs = [2.54 * i for i in range(20)] + [63.5 + 2.54 * i for i in range(16)]
+        ts = [30 + 1.27 * i for i in range(36)]
+        lines = bus_fan.fan(xs, ts, 20, 19, 5, 0.6, 0)
+        pts = []
+        for x, t, l in zip(xs, ts, lines):
+            self.assertEqual((l[0], l[-1]), ((x, 20), (t, 0)))
+            dirs = [math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) for a, b in zip(l, l[1:])]
+            for d, e in zip(dirs, dirs[1:]):
+                self.assertAlmostEqual(abs((e - d + 180) % 360 - 180), 45, places=6)
+            for a, b in list(zip(l, l[1:]))[1:-1]:
+                self.assertGreaterEqual(math.dist(a, b), 0.5)
+            pts.append([(a[0] + (b[0] - a[0]) * k / 200, a[1] + (b[1] - a[1]) * k / 200)
+                        for a, b in zip(l, l[1:]) for k in range(201)])
+        for p, q in zip(pts, pts[1:]):
+            self.assertGreater(min(math.dist(a, b) for a in p[::4] for b in q), 0.55)
+
+    def test_refuses_a_crossing(self):
+        import bus_fan
+        self.assertRaises(ValueError, bus_fan.fan, [0, 1], [1, 0], 9, 8, 1, 0.5, 0)
+
 if __name__ == '__main__':
     unittest.main()
