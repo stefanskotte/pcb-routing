@@ -780,3 +780,21 @@ in about ten runs; what made the difference, in order of effect:
   coordinate at once. Make that list after every change to a reviewed board; the re-review needs it anyway.
 - Two more lanes at the outside of a planar fan shift every other lane of that group. Reserve lanes for spare conductors
   in the first layout (here 18 reviewed nets moved for 2 new ones).
+
+### Closing a small dense board: low first present cost, high history cap, then renegotiate the leftovers (PLCC-84 capture adapter, 239 nets, 2026-12-23)
+
+- **Layers first.** Same router and netlist: with 2 signal layers (4-layer board) 130 nets were in conflict at round 7; with 3
+  signal layers (6-layer: signal, ground, signal, power, ground, signal) 75 and 76. The 4-layer run took 2700 s to get there.
+  Compare at equal rounds and switch early.
+- **Present cost.** Starting at 0.6 per grid point made the first rounds far too slow; 0.1 rising to a cap of 3.0 worked.
+- **History.** A cap of 400 um with 40 um steps levelled out at 41-58 nets in conflict; 8000 um with 200 um steps reached 28 (one run
+  each).
+- **Renegotiating a nearly closed board worked here**, unlike the regional negotiation on the 700-net board: keep all routes, start
+  with only the open nets at present cost 0.5, let conflicts spread and settle, then last-mile. 4 open nets went to 1 in
+  one pass and to 0 in the next. Last-mile alone, with chained rip-up, had stayed at 4 to 5 open.
+- **When going on from saved routes, use the search's hard clearances to decide what still fits**, without its extra margins. With the
+  negotiation's own "contested" test 79 good nets were flagged; with the hard checks 235 of 239 were kept.
+- **Inner signal layers need the board-edge and hole keepouts too.** Without them the first run gave 21 copper-edge errors.
+- Never put a plane via's capacitor over another net's strip on the power layer: two capacitors stayed unconnected although
+  every signal was routed. Check plane vias against zone outlines before a run.
+
