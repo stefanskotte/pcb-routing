@@ -12,6 +12,7 @@ needs another project's checkout. Numbers from past boards are examples.
 |---|---|
 | `scripts/check_board.py` | measures any board against section 1; plain Python, reads only |
 | `scripts/lengthen_corners.py` | fixes compact 90s, checked with DRC; KiCad's Python; writes a new file |
+| `scripts/check_fab.py` | checks a finished JLCPCB package (Gerber zip, BOM, CPL) without the code that made it: layers, outline, hole counts, side, position, pin 1; plain Python, reads only |
 | `scripts/trackgeom.py`, `kicad_board.py`, `test_tools.py` | the geometry rules, the board reader, the tools' tests |
 | `references/lessons.md` | what past boards taught; read it before placement, a router run or a cleanup |
 | `references/freerouting.md` | Freerouting's traps, if it is ever used again |
@@ -27,6 +28,7 @@ needs another project's checkout. Numbers from past boards are examples.
 - **New board:** write `pcb-routing.json` beside the board before placement (critical nets, ports, fixed vendor copper; the
   format is in `check_board.py`), follow section 3, and run the checker after every stage.
 - `check_board.py` does not replace KiCad's DRC. Run both.
+- **Before an order:** make the fab package, run `scripts/check_fab.py` on it, and read "A fab package" in `references/lessons.md`.
 
 ---
 

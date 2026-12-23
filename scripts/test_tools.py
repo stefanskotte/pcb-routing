@@ -126,5 +126,41 @@ class BusFan(unittest.TestCase):
         import bus_fan
         self.assertRaises(ValueError, bus_fan.fan, [0, 1], [1, 0], 9, 8, 1, 0.5, 0)
 
+class CheckFab(unittest.TestCase):
+    """A made-up two-layer package with one SOT-23-5 (KiCad rotation 0) and a via; then one fault at a time."""
+    PINS = [(-1.1, 0.95), (-1.1, 0), (-1.1, -0.95), (1.1, -0.95), (1.1, 0.95)]
+    PCB = ('(kicad_pcb\n\t(footprint "x:SOT-23-5"\n\t\t(property "Reference" "U1")\n\t\t(attr smd%s)\n\t)'
+           '\n\t(via\n\t\t(drill 0.3)\n\t)\n)')
+
+    def run_it(self, cpl='U1,10,-20,Top,180', bom='x,U1,SOT-23-5,C1', drop='', hole='X1Y1\n', edge=4, attr='', mirror=1):
+        import check_fab
+        import zipfile
+        head = '%%TF.FileFunction,%s*%%\n%%FSLAX46Y46*%%\n%%MOMM*%%\n'
+        n = lambda v: '%d' % round(v * 1e6)
+        top = ''.join('%%TO.P,U1,%d*%%\nX%sY%sD03*\n' % (i + 1, n(10 + mirror * x), n(-20 + y)) for i, (x, y) in enumerate(self.PINS))
+        c = [(0, 0), (30, 0), (30, -30), (0, -30)]
+        prof = ''.join('X%sY%sD02*\nX%sY%sD01*\n' % tuple(n(v) for v in (*c[i], *c[(i + 1) % 4])) for i in range(edge))
+        z = {'Copper,L1,Top': top, 'Copper,L2,Bot': '', 'Profile,NP': prof, 'Soldermask,Top': '', 'Soldermask,Bot': '',
+             'Legend,Top': '', 'Legend,Bot': '', 'Paste,Top': '', 'Paste,Bot': ''}
+        with tempfile.TemporaryDirectory() as d:
+            p = lambda name: os.path.join(d, name)
+            with zipfile.ZipFile(p('g.zip'), 'w') as f:
+                for i, (fn, body) in enumerate(z.items()):
+                    if fn != drop: f.writestr('%d.gbr' % i, head % fn + body)
+                f.writestr('PTH.drl', 'T1C0.3\n%\nT1\n' + hole)
+            for name, text in (('b', 'Comment,Designator,Footprint,LCSC\n' + bom), ('c', 'Designator,Mid X,Mid Y,Layer,Rotation\n' + cpl),
+                               ('p', self.PCB % attr)):
+                with open(p(name), 'w') as f: f.write(text + '\n')
+            return check_fab.check(p('g.zip'), p('b'), p('c'), p('p'), 2)[0]
+
+    def test_good(self):
+        self.assertEqual(self.run_it(), [])
+
+    def test_each_fault_is_found(self):
+        for fault in (dict(cpl='U1,10,-20,Top,90'), dict(cpl='U1,10.2,-20,Top,180'), dict(cpl='U1,10,-20,Bottom,180'),
+                      dict(cpl='U2,10,-20,Top,180'), dict(bom='x,U1,SOT-23-5,'), dict(drop='Copper,L2,Bot'), dict(drop='Paste,Bot'),
+                      dict(hole=''), dict(edge=3), dict(attr=' dnp'), dict(attr=' exclude_from_pos_files'), dict(mirror=-1)):
+            self.assertNotEqual(self.run_it(**fault), [], fault)
+
 if __name__ == '__main__':
     unittest.main()

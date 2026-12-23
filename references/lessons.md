@@ -817,3 +817,17 @@ in about ten runs; what made the difference, in order of effect:
   45-degree branch, and let DRC judge: a hand-written spot search forgot to check the branch against vias.
 - pcbnew's Python does not write a stackup. Insert the `(stackup)` block as text before the zone fill, with the fab's build name in the notes.
 
+
+### A fab package: check the finished files, not the generator (PLCC-84 capture adapter and DE10-Nano carrier rev 2, 2026-12-23)
+
+- KiCad writes reference and pin number of every pad into the outer copper Gerbers (`%TO.P`). So `scripts/check_fab.py` can compare
+  each CPL line with the pads themselves: 118 and 4 parts, largest position error 0.0000 mm, pin 1 of 8 ICs right. Run it on an
+  older board that was built and works as a control: same part numbers and rotation offsets there (117 parts) passed too.
+- The rotation offsets (TSSOP and SOIC +270, SOT-23 +180, LED 0) are a convention, not JLC's library. Put a table "pin 1 as seen from the top"
+  in the order sheet, so the placement preview can be judged part by part.
+- **A part with an LCSC code is not always JLC's to fit.** Decide by who fits it (a hand-fitted list), not by whether a code exists. KiCad's
+  raw position file also lists hand-fitted parts and fiducials: cut it to the assembled parts, or somebody uploads it.
+- **A named stackup can rule out Economic assembly.** JLC's assembly page (2026-12-23): Economic takes 2, 4 or 6 layers, one side, standard
+  stackups only; Standard takes all stackups but needs edge rails and fiducials. 11 parts were under 5 mm from the edge.
+- JLC's PCB page (2026-12-23): no HASL on 6 layers (ENIG or OSP); epoxy filled and capped vias are the 6-layer default.
+- The top stencil opens the pads of unfitted parts too. Harmless for an empty 0603, but say so in the order sheet.
