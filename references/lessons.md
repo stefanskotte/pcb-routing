@@ -841,3 +841,6 @@ in about ten runs; what made the difference, in order of effect:
   corner: here nothing but plane copper was within 11 mm of it.
 - Calibrate each data layer first: a mirrored axis fitted the socket's own holes perfectly, because the socket is symmetric. All pads
   of the board decided it (2437 of 2580 on a hole, against 163).
+- **Cutting a corner late is cheap if the outline is one list in the script** (same board, 2026-12-24): a 13.7 mm 45-degree cut changed only the three plane
+  layers. Two traps: a keepout made as the box round each edge covers the whole corner once an edge is slanted, so build it along the edge;
+  and KiCad moves the seams of a plane's holes far from the change, so compare filled area, not polygon points.
