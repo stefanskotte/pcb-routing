@@ -798,3 +798,22 @@ in about ten runs; what made the difference, in order of effect:
 - Never put a plane via's capacitor over another net's strip on the power layer: two capacitors stayed unconnected although
   every signal was routed. Check plane vias against zone outlines before a run.
 
+### A chip's warning text must name full part numbers, not a mark (PLCC-84 capture adapter review, 2026-12-23)
+
+- The silkscreen named the right chip by a word printed on it. A pin-incompatible version carries the same word, with its substrate bias on a
+  pin that is ground on the board. Print the allowed full numbers and the forbidden ones, on both sides.
+- Build the list per number from the maker's own history or bondout tables. A dash number on a drawing can mean another part than the same
+  number on the chip. "Same except one pin" is not compatible until that pin's net on the motherboard is checked too.
+- Keep the list as data, make the silkscreen from it, and test the text: numbers equal to the data, 1 mm or taller, box clear of
+  every via and pad (one line touched a via, and DRC does not report text on a tented via).
+- Text between a plug's pads on the back is hidden once the plug is soldered. Put it where it stays visible.
+
+### An adapter over a populated board: plan its height for the worst case (PLCC-84 capture adapter review, 2026-12-23)
+
+- Board data gives the parts under the adapter in plan, not their heights. Header tails (1.5-2 mm) take their share of the gap. Until
+  heights are measured, plan on the taller plug (here 9.3 mm, not 7.2 mm), trim the tails, and put an insulating sheet under the headers.
+- Headers outside the line of the standoffs (here 16-42 mm) lever the plug out when a cable is pushed on: plug cables in first.
+- A second via at each supply pin of the plug could be added after routing: four vias, no track moved. Search straight in line first, then one
+  45-degree branch, and let DRC judge: a hand-written spot search forgot to check the branch against vias.
+- pcbnew's Python does not write a stackup. Insert the `(stackup)` block as text before the zone fill, with the fab's build name in the notes.
+
