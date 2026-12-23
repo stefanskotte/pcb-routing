@@ -831,3 +831,13 @@ in about ten runs; what made the difference, in order of effect:
   stackups only; Standard takes all stackups but needs edge rails and fiducials. 11 parts were under 5 mm from the edge.
 - JLC's PCB page (2026-12-23): no HASL on 6 layers (ENIG or OSP); epoxy filled and capped vias are the 6-layer default.
 - The top stencil opens the pads of unfitted parts too. Harmless for an empty 0603, but say so in the order sheet.
+
+### A board that plugs into another board: check the outline against the exact revision of the host (PLCC-84 capture adapter, 2026-12-23)
+
+- The host changed to another revision after placement. Published board data (pads, silkscreen) turned into the adapter's frame through the shared
+  socket's pins gave the answer by script: 30 host parts under the outline, one tall capacitor 0.42 mm from a corner.
+- **Measure to the part's body, not its pads.** That capacitor's pads were 2.3 mm away, its silkscreen circle 0.42 mm.
+- **Tall parts lean.** At 10 mm height, 0.42 mm is a lean of 2.4 degrees. Keep a few millimetres from tall parts, or cut the
+  corner: here nothing but plane copper was within 11 mm of it.
+- Calibrate each data layer first: a mirrored axis fitted the socket's own holes perfectly, because the socket is symmetric. All pads
+  of the board decided it (2437 of 2580 on a hole, against 163).
