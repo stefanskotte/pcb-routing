@@ -769,3 +769,14 @@ in about ten runs; what made the difference, in order of effect:
   measurement between two connectors on the real board. A paper print at 1:1 on the real board catches it before fab.
 - Undimensioned bodies on the same drawing can be measured from the render once the scale is known. That found a
   0.5 mm overlap of the board with a neighbouring shroud that a guessed "keep clear of x > 78" rule had let through.
+
+### Check scripted 45-degree copper exactly, not within half a degree (DE10-Nano carrier rev 2, 2026-12-23)
+
+- A chamfer aimed at the wrong next point ended 12 um off: 0.36 degrees off 45, and a 46 mm "horizontal" run that was not
+  level. `check_board.py` said PASS, because its tolerance is 0.5 degrees. DRC does not look at angles.
+- When a script computes the copper, add a board test that every segment has dx = 0, dy = 0 or |dx| = |dy| within 0.5 um. Keep
+  the tolerance for routers and hand edits only.
+- Listing the copper difference between the old and the new board (segments removed and added, per net) showed the odd
+  coordinate at once. Make that list after every change to a reviewed board; the re-review needs it anyway.
+- Two more lanes at the outside of a planar fan shift every other lane of that group. Reserve lanes for spare conductors
+  in the first layout (here 18 reviewed nets moved for 2 new ones).
