@@ -227,6 +227,14 @@ By topic, with the board and date each came from. The rules are in ../SKILL.md; 
   width and clearance, still routed first, frozen, 1 mm between turns) routed it at 29.4 mm with 3 vias. Route the
   clock stage on its own on every new placement (seconds) before starting a full run.
 
+### Place a cable connector by where its cable goes (ralice drop-in board, 2026-12-23)
+
+- A plug-in board had its harness header on the edge that was free, not on the edge facing the header it cables to. In the
+  machine the straight line was about 220 mm; the design had assumed 150 mm or less. Owner: "it would have been smarter
+  to have that closer to the ram".
+- Before placement is frozen, overlay the board on the host board's layout in its real orientation, measure every cable from
+  pin 1 to pin 1, add slack for the bend, and compare it with the length the signal budget assumes. Test that number.
+
 ### Finding a spot for one tall part in a proven placement (lenice 5R11, 2026-12-17)
 - A 16 mm header (J1502, USB 2 x 5) had to go "near the USB block, cable to the I/O shield". It may not stand in
   the accelerator keep-out (10 mm height) or under a Zorro card (7.5 mm). That leaves only edge strips.
