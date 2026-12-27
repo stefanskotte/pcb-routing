@@ -854,6 +854,11 @@ in about ten runs; what made the difference, in order of effect:
 - **A 5 V tolerant input does not protect a pin that can be negative.** Its clamp to ground conducts with power on and off, and loads the pin.
   Leave the pin untapped, make the link open as delivered, or couple by a capacitor with the clamp **behind** it. With AC coupling
   a 5 V swing round a 1.5 V bias reaches -1 V: a clamp is needed there too.
+- **An AC-coupled tap needs a comparator, not a Schmitt gate,** when the swing is only guaranteed to be 2 V. The gate's threshold spread missed it by
+  0.16 to 0.32 V with all limits at once and 40 to 60 % duty; a comparator against its own bias kept 0.13 V or more. Calculate with every limit
+  at once: the nominal case had shown +0.19 V.
+- **Pin the exact order number of every part in a test.** The assembler orders by it: a bus-hold variant's number passed 75 tests, and so did
+  a mirrored plug footprint.
 - **Test every version in every setting on the exported netlist:** no plane, no output, no second chip pin, no load on VBB. Feed the test
   faults too, or it proves nothing. The review removed two of three settings; the harmful position must never be the delivered one.
 - **Count crossings before placement.** With buffer channels in socket order the chip side has 0; a cable pinout fixed by an older board
