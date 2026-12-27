@@ -844,3 +844,33 @@ in about ten runs; what made the difference, in order of effect:
 - **Cutting a corner late is cheap if the outline is one list in the script** (same board, 2026-12-24): a 13.7 mm 45-degree cut changed only the three plane
   layers. Two traps: a keepout made as the box round each edge covers the whole corner once an edge is slanted, so build it along the edge;
   and KiCad moves the seams of a plane's holes far from the change, so compare filled area, not polygon points.
+
+### One adapter for every version of a chip (universal PLCC-84 capture adapter, schematic stage, 2026-12-27)
+
+- **Name the nets after the pins (P01 to P84), not after signals.** The pinouts are data: one table per pinout, one line per part number.
+  24 part numbers in 5 pinouts gave one circuit.
+- **Only pins with the same supply on every version may touch a plane:** 3 of 84 here. Two pins that are ground on some versions carry a signal or a
+  negative substrate voltage (VBB) on others, so they get a short wide track and their own net class.
+- **A 5 V tolerant input does not protect a pin that can be negative.** Its clamp to ground conducts with power on and off, and loads the pin.
+  Leave the pin untapped, make the link open as delivered, or couple by a capacitor with the clamp **behind** it. With AC coupling
+  a 5 V swing round a 1.5 V bias reaches -1 V: a clamp is needed there too.
+- **Test every version in every setting on the exported netlist:** no plane, no output, no second chip pin, no load on VBB. Feed the test
+  faults too, or it proves nothing. The review removed two of three settings; the harmful position must never be the delivered one.
+- **Count crossings before placement.** With buffer channels in socket order the chip side has 0; a cable pinout fixed by an older board
+  left 55. One wire alone caused 15.
+- **The same chip can sit turned a quarter in another revision of the same machine.** Compare what lies on each side of pin 1 before
+  choosing where the cable leaves. Find pin 1 from the printed 1, the socket's arrow and cut corner, and check it with a supply pin's filter part.
+  A paint dot on the chip was at another corner.
+
+### Measuring a host board from photos (same board, 2026-12-27)
+
+- Take the scale from parts of known pitch (a 40-pin and a 48-pin DIP) and compare with the ruler: here within 3 %.
+- **Do not measure in close-ups.** The socket top looked 18 % larger than the board under it; a part 1.9 mm away seemed to touch the socket.
+- Photos from above give no heights. Ask for them separately, with one side view.
+
+### Check a socket's life cycle again for every new board (same board, 2026-12-27)
+
+- The 3M 8484-11B1-RK-TP PLCC-84 socket is obsolete (235 left at one distributor). Mill-Max 940-44-084-24-000000 and
+  Assmann A-CCS 084-Z-T have the same hole pattern.
+- KiCad's stock PLCC-84 socket drills 0.8 mm; Mill-Max asks for at least 0.89. Copy the footprint with 0.9 mm holes and test all
+  84 pad positions against the maker's numbered pattern, which may be drawn turned by 180 degrees.
