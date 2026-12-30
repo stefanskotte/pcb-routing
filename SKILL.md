@@ -18,6 +18,7 @@ needs another project's checkout. Numbers from past boards are examples.
 | `references/freerouting.md` | Freerouting's traps, if it is ever used again |
 | `scripts/leftover_grid.py` | maps a board's unrouted connections on a grid (default 10 mm), with each cell's median airline, to find placement clusters (and tell them from traffic passing through); plain Python plus kicad-cli |
 | `scripts/bus_fan.py` | a planar 45-degree fan between two connector rows with the same pin order, on one layer; try it before any router on a cable adapter or carrier |
+| `scripts/bga_escape.py` | how many routing layers a BGA needs, from a ball map or a board; run it with the planned ball use before the layer count and pinout are fixed; plain Python, reads only |
 | `references/code/diagnose_leftovers_lenice.py` | why each open connection stays open: pin escape or corridor, blocked by routed or by fixed copper (placement), with the blocking nets and layers; uses `grid_route_lenice.diagnose_open` |
 | `references/code/` | copies of the A* routers and cleanup passes, to adapt; `grid_route_lenice.py` has negotiation with a plateau stop, exact resume (history saved), last-mile rip-up and the per-net via optimiser; `place_lenice.py` has the local placement mode for adding a block |
 
@@ -40,6 +41,7 @@ In the owner's words:
 - "no Freerouting, handroute to same standard" (webadf rev D)
 - "I think we should try to make the skill able to route the last connections too, the goal was always to make this skill do it - even if it took many hours." (lenice, 2026-12-18). The skill's tools must close a board to 0 unrouted on their own: no hand routing, and no per-connection hand-placed geometry. Close leftovers with general, deterministic algorithms in the router (wider rip-up, shoving, layer swaps, scripted part nudges within the placement rules), tuned per board by parameters only. Long run times are acceptable.
 - "point is that we end up with a skill that can route fairly advanced boards by itself and simpler ones, reasonably quick too. Think the wifirom, wififloppy and friends territory." (2026-12-18). Target: a 6-layer, ~700-net board fully routed unattended, even if it takes days; a small 2-4 layer adapter board (an RP2350 plus flash, level shifters and one or two connectors) fully routed in minutes to an hour. Size run settings to the board: stages, rounds and rip-up effort scale with net count and congestion; don't run a large board's recipe on a small one.
+- "see if you can follow fan out to reduce layers" (2026-12-30, about a commercial module whose outer BGA rings leave on the top without vias). Plan a BGA that way: outer rings on the top with no via, vias only for the inner rings, balls chosen by where their nets go, `scripts/bga_escape.py` before the layer count is fixed (`references/lessons.md`, "BGA fan-out").
 
 A finished board, measured on the whole board including fan-out copper:
 
@@ -99,7 +101,7 @@ can share it. A project that needs it in its own tests copies `scripts/` and nam
       the other side under the IC first.
    4. Put each lifted part back at the nearest legal spot.
    5. Pass the placement gates, run a smoke route of the window, then do one fresh full run.
-2. **Fan-out.** Escape stubs and vias come first, made 45-degree themselves (straight, or straight-diagonal-straight; never an L, which is a 90-degree corner)
+2. **Fan-out.** For a BGA, plan pins, rings and layers first (`scripts/bga_escape.py`; no vias under the outer rings). Escape stubs and vias come first, made 45-degree themselves (straight, or straight-diagonal-straight; never an L, which is a 90-degree corner)
    and locked. Check every pad is reached (lenice: 689 of 689). A pour stub must become fixed copper, or carry keepouts for other nets, because a zone gives way to
    tracks routed later.
 3. **Route in stages**, one net group at a time, freezing each stage's copper before the next:

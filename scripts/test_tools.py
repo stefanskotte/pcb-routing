@@ -9,6 +9,7 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_board
+import bga_escape
 
 PADS = '''(footprint "x:J" (layer "F.Cu") (at 50 50) (property "Reference" "J1") (fp_rect (start -2 -2) (end 2 2) (layer "F.CrtYd")))
 (footprint "x:R" (layer "F.Cu") (at 54 50) (property "Reference" "R1") (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))
@@ -161,6 +162,47 @@ class CheckFab(unittest.TestCase):
                       dict(cpl='U2,10,-20,Top,180'), dict(bom='x,U1,SOT-23-5,'), dict(drop='Copper,L2,Bot'), dict(drop='Paste,Bot'),
                       dict(hole=''), dict(edge=3), dict(attr=' dnp'), dict(attr=' exclude_from_pos_files'), dict(mirror=-1)):
             self.assertNotEqual(self.run_it(**fault), [], fault)
+
+class BgaEscape(unittest.TestCase):
+    R = dict(pitch=0.8, pad=0.4, via=0.45, w=0.1, c=0.1)
+
+    def leave(self, grid, **k):
+        layers, left = bga_escape.plan(grid, **self.R, **k)
+        return [len(l) for l in layers], len(left)
+
+    def test_tracks_in_a_gap(self):
+        self.assertEqual(bga_escape.tracks(0.8, 0.2, 0.2, 0.1, 0.1), 1)
+        self.assertEqual(bga_escape.tracks(1.0, 0.2, 0.2, 0.1, 0.1), 2)
+        self.assertEqual(bga_escape.tracks(0.5, 0.2, 0.2, 0.1, 0.1), 0)
+
+    def test_two_rings_leave_on_top(self):
+        self.assertEqual(self.leave(['ssss'] * 4), ([16], 0))
+
+    def test_no_gap_only_the_outer_ring_leaves(self):
+        layers, left = bga_escape.plan(['ssss'] * 4, 0.5, 0.4, 0.45, 0.1, 0.1)
+        self.assertEqual(([len(l) for l in layers], len(left)), ([12, 4], 0))     # the inner four take vias
+
+    def test_via_under_every_ball_costs_layers(self):
+        g = ['s' * 16] * 5 + ['sssss' + 'p' * 6 + 'sssss'] * 6 + ['s' * 16] * 5
+        fan, every = self.leave(g), self.leave(g, via_every_ball=True)
+        self.assertEqual((fan[1], every[1]), (0, 0))
+        self.assertLess(len(fan[0]), len(every[0]))
+        self.assertEqual(sum(fan[0]), 220)
+
+    def test_power_via_closes_its_cell(self):
+        q = ['s' * 8, 'spppppps'] + ['spssssps'] * 4 + ['spppppps', 's' * 8]
+        self.assertGreater(self.leave(['s' * 8] * 8)[0][0], 40)
+        self.assertEqual(self.leave(q)[0][0], 28 + 4)     # outward vias leave a free middle cross: one track per side
+
+    def test_reads_a_board(self):
+        pads = ''.join('(pad "%d" smd circle (at %s %s) (size 0.4 0.4) (layers "F.Cu") (net %d "%s"))' % (i, i % 2 * 0.8, i // 2 * 0.8, i, n)
+                       for i, n in enumerate(('GND', 'A', 'B', 'unconnected-(U1-X)')))
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, 'b.kicad_pcb')
+            with open(f, 'w') as h:
+                h.write('(kicad_pcb (footprint "x" (layer "F.Cu") (at 10 10) (property "Reference" "U1")' + pads + '))')
+            self.assertEqual(bga_escape.read_board(f, 'U1', {'GND'}), ['ps', 'sn'])
+
 
 if __name__ == '__main__':
     unittest.main()

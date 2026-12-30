@@ -879,3 +879,33 @@ in about ten runs; what made the difference, in order of effect:
   Assmann A-CCS 084-Z-T have the same hole pattern.
 - KiCad's stock PLCC-84 socket drills 0.8 mm; Mill-Max asks for at least 0.89. Copy the footprint with 0.9 mm holes and test all
   84 pad positions against the maker's numbered pattern, which may be drawn turned by 180 degrees.
+
+### BGA fan-out: a via under every ball costs layers (ECP5 boards, 2026-12-30)
+
+The owner showed the back of a commercial FPGA module with a 0.8 mm, 256-ball chip and asked for the same fan-out "to
+reduce layers". What that board does, and what to copy:
+- **The outer rings leave on the top layer with no via at all.** Only the deeper balls get a via. Without vias under
+  the outer rings, the lower layer has a wide free margin there and the inner rings run straight out.
+- **The tracks reach the edge connector in the connector's own order**, in wide parallel 45-degree bundles that never
+  cross. FPGA pins are free: choose each ball from where its net goes (side first, then the shallowest ring), before
+  the schematic is frozen. Keep an old ball map only if something outside the board depends on it.
+- **The decoupling capacitors stand on the back under the core**, between the power vias, where no signal passes.
+- **Only nets that are used get a ball and a finger.** A module that leads out every spare pin pays for it in layers.
+  On the board being planned the host used 68 of 104 pins.
+
+Measured with `scripts/bga_escape.py` (0.8 mm pitch, 0.4 mm pads, 0.45 mm vias, routing layers for the array alone):
+
+| Chip | Via under every ball | Outer rings on top without vias |
+|---|---|---|
+| 256 balls, 180 signals, 0.127/0.1 mm (ralice drop-in's net list) | top + 3 | **top + 1** |
+| 381 balls, all 234 signals, 0.1/0.1 mm | top + 3 | top + 1, and 6 balls on a third |
+| 381 balls, all signals, 0.09/0.09 mm, 0.4 mm vias, or vias in the pads | - | top + 1 |
+
+ralice's drop-in had a dog-bone on every ball with a net and needed 8 layers. The count above is only the array: that
+board also had 80 paths crossing its switch ring twice, and leaving the outer two rings without vias was tried there and
+made its length-critical group too long. So run the tool first, plan pins and placement together with it, and treat the
+result as a lower bound, not a promise.
+
+**Do it at schematic time.** Run the tool with the planned ball use before you choose the layer count. If one layer is
+missing by a few balls, move those nets to shallower balls or drop spare nets first; finer tracks or filled vias in the
+pads come after that, and another layer pair last.
