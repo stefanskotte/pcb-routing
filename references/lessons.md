@@ -1010,3 +1010,5 @@ pads come after that, and another layer pair last.
 - **pcbnew.ZONE.SetOutline takes the object over** and Python frees it too: a crash at the next save. Append the points to z.Outline().
 - **A board copied without its project file gets the default 0.2 mm clearance.** Trial boards then showed cuts that were not there.
 - **A capacitor under a dense bus can have no via at all.** Test for via room when placing decoupling, not after.
+- **KiCad 10's zone fill is not repeatable:** 7 of 25 fills of one board gave other outline points (area within 0.001 %). Compare boards without `filled_polygon`,
+  and keep the fill out of ids and sort keys. Limiting KiCad to one thread in kicad_advanced did not change it.
