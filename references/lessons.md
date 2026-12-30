@@ -1012,3 +1012,21 @@ pads come after that, and another layer pair last.
 - **A capacitor under a dense bus can have no via at all.** Test for via room when placing decoupling, not after.
 - **KiCad 10's zone fill is not repeatable:** 7 of 25 fills of one board gave other outline points (area within 0.001 %). Compare boards without `filled_polygon`,
   and keep the fill out of ids and sort keys. Limiting KiCad to one thread in kicad_advanced did not change it.
+
+### 68 signals from a BGA to an edge connector on two layers (ECP5-381 module board, 2026-12-30)
+- **Plan the fan before the escape.** Between a row of gates below the ball field and the fingers every line needs a level of its own, so the height sets
+  how many lines cross one place on a layer: (gate row to pad heads - 0.8 mm) / 0.2 mm pitch. A scan over gate row, middle and share of the layers takes
+  seconds and shows which splits fit; only those go to the escape solver (minutes each). The solver's first answer had no room for its fan.
+- **No sideways run beside the pads.** Fingers fill their whole length on their layer, and a line that changes side at a finger's head blocks both. The
+  lowest level lies above both (2.8 mm from the edge for 2.35 mm pads). Forgetting it gave 19 errors; the paper check had passed.
+- **Solve clocks and bus in one model.** Two clock paths fixed first walled off 8 to 15 of 66 signals; as a second flow that may only end on clock balls,
+  all 68 fitted.
+- **"As many as possible" finds the culprit.** When a model is infeasible, let every signal be left out at a price: the list of those left out points at it.
+- **Every later step must know the special rules.** The clean-up after the solver moved a clock to an ordinary ball. A test that reads the ball's function caught it.
+- **A model's edge can make it infeasible.** The same split failed with a gate on the edge and was solved with 1.6 mm more room.
+- **Gates: the first step straight on, and 0.51 mm before the first turn,** or a turn on each side of the gate adds up to a 90, a jog or worse.
+- **A short way to the side is one 45-degree line,** not two chamfers; parallel ones can share a level. It took the staircases off the clocks.
+- **Remembering answers in a placement search:** keep verdicts only against copper that stands still, and drop them when anything stays behind after a trial.
+  Prove it: one build with and one without the memory must be the same. The first version stacked 8 vias on one spot.
+- **Strips before patches.** When supply areas grow, strips get their full width before vias get their surroundings; otherwise a neighbour's patch cut a
+  strip that the search had counted as joined. A wider strip rule for all closed the gap too, but took the core supply from 0.8 to 3.0 % loss.
