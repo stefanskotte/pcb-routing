@@ -1808,6 +1808,91 @@ def last_mile(router, plans, order, left, frozen=(), log=print, on_gain=None):
     return {"left": left, "rows": rows}
 
 
+DRIFT_WINDOWS = ((3.0, 100_000), (12.0, 500_000), (60.0, 1_500_000))   # a failing search is dear: small caps
+DRIFT_COSTS = (0.2, 0.5, 1.0, 2.0, 4.0)      # price of a point through another net's copper, drawn anew for each try
+
+
+def drift(router, plans, left, seed=0, stop=None, on_gain=None, worse=0.0, victims_max=12, log=print):
+    """Close the open nets `left` ({net: connections failing}) by rip-up tries that may also go sideways: a try is
+    kept when no more connections fail than before (last_mile wants fewer), so an open connection wanders to where
+    there is room for it.  Every try draws an open net, a price for others' copper, a way (through the copper, or
+    everything near the gap taken out) and the order in which the others go back.  worse: the chance of keeping a
+    try that costs one connection more.  Deterministic for a given seed; stop() ends it.
+    Puts back the best state seen and returns its {net: failing}."""
+    import random
+    rnd = random.Random(seed)
+    left = {n: v for n, v in left.items() if v}
+    total = best = sum(left.values())
+    kept, best_left = {n: _copy(router.routed.get(n)) for n in plans}, dict(left)
+    heat, tries, moves = {}, 0, 0
+    while left and not (stop and stop()):
+        tries += 1
+        net = rnd.choice(sorted(left))
+        snap = {net: _copy(router.routed.get(net))}
+        router.rip([net])
+        near = rnd.random() < 0.3
+        if near:
+            res = route_net(router, plans[net], windows=DRIFT_WINDOWS)
+            victims = set()
+            if res["failed"]:
+                r = rnd.choice((0.2, 0.5, 1.0, 2.0))
+                x0, y0, x1, y1 = failed_box(router, plans[net], res["failed"])
+                victims = nets_in_box(router, (x0 - r, y0 - r, x1 + r, y1 + r)) - {net}
+                if not victims or len(victims) > victims_max:
+                    _restore(router, snap)
+                    continue
+        else:
+            for n in plans:          # a net often taken out in vain gets dearer for this try
+                router.core.g_set_ripcost(router.g, router.net_id(n), 0)
+            cost = rnd.choice(DRIFT_COSTS)
+            for n in rnd.sample(sorted(plans), len(plans) // 4):
+                router.core.g_set_ripcost(router.g, router.net_id(n), cost * rnd.choice((2, 4)))
+            res = route_net(router, plans[net], rip=cost)
+            rec = router.routed.get(net, {"segs": [], "vias": []})
+            victims = conflicts(router, net, rec["segs"], rec["vias"]) - {net}
+            if len(res["failed"]) > left[net] or len(victims) > victims_max:
+                _restore(router, snap)
+                continue
+        for v in sorted(victims):
+            snap[v] = _copy(router.routed.get(v))
+        was = sum(left.get(n, 0) for n in snap)
+        order = sorted(victims)
+        rnd.shuffle(order)
+        if near and victims:
+            router.rip(sorted(victims | {net}))
+            order.insert(0, net)
+            after = {}
+        else:
+            router.rip(sorted(victims))
+            after = {net: len(res["failed"])} if res["failed"] else {}
+        limit = was + (1 if rnd.random() < worse else 0)
+        for v in order:
+            res = route_net(router, plans[v], windows=DRIFT_WINDOWS)
+            if res["failed"]:
+                after[v] = len(res["failed"])
+                if sum(after.values()) > limit:
+                    break
+        now = sum(after.values())
+        if now > limit:
+            _restore(router, snap)
+            continue
+        moves += 1
+        for n in snap:
+            left.pop(n, None)
+        left.update(after)
+        total += now - was
+        if total < best:
+            best, best_left = total, dict(left)
+            kept = {n: _copy(router.routed.get(n)) for n in plans}
+            if on_gain is not None:
+                on_gain(dict(left))
+    for n in plans:
+        router.core.g_set_ripcost(router.g, router.net_id(n), 0)
+    _restore(router, kept)
+    log(f"drift: {tries} tries, {moves} kept, best {best}")
+    return best_left
+
+
 # ---- closing the last connections (task 5R11, owner 2026-12-18: the router itself closes the board) --------------
 # Escalating last-mile (see last_mile: LAST_MILE_DEPTH blocker chains, "group" tries) is the method.  Regional
 # negotiation was tried and dropped: on lenice d41 it went from 48 open to 150 and 141 (pcb-routing lessons).

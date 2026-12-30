@@ -1057,3 +1057,20 @@ Stage: 108 nets, 164 connections left on two signal layers after all buses were 
 - **Check that last-mile rip-up is switched on.** `LAST_MILE` is 0 by default in the copied router.
 - **A through-hole supply pin counts as an end of its supply area.** The area builder only knew vias, so a header's 5 V
   pin stayed open.
+
+### Closing with sideways moves, and not searching for ways that don't exist (ECP5-381 module board, 2026-12-30)
+
+Stage: 89 nets, 137 connections on two signal layers, four placement variants (`drift` and `flood` in `references/code/`).
+
+- **Profile a stalled closing run before giving it more hours.** Nearly all its time went on searches with no answer: 8-15 s each,
+  up to the cap of 20 million points, for a pad that was simply boxed in. A plain flood fill (`flood` in `route_core_lenice.c`,
+  run once a clean search has used 20,000 points) proves "no way" in milliseconds. A try fell from about 5 s to 0.7 s, and
+  the answers were the same as without it on 400 random mazes. Give the remaining failing searches small caps as well.
+- **Keep ties.** `last_mile` keeps a try only if fewer connections are open, so it stops in the first dead end: 13, 15, 16
+  and 15 open after 25 minutes. `drift` also keeps a try that leaves as many open, and draws the net, the price and the
+  order by chance: 10, 11, 11 and 11 after 75 seconds, then 7-8 after ten minutes. Then it goes flat as well.
+- **Pushing whole nets out of the way (a queue with rising prices) did not work here:** it hovered at 40-60 open.
+- **What stays open names the waste.** List the ends of the nets that stay open in several variants. Here three went to
+  pull-ups on the far side of a chip, and four were status lines that another chip reports anyway. That took 11 of the
+  137 connections away.
+- **Parts that belong in a gap need an exception from the keep-away ring round the chips**, or the placer sends them 13 mm away.

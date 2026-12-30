@@ -389,6 +389,45 @@ static int own_via_at(Ctx *c, int i, int j) {
     return 0;
 }
 
+#ifndef FLOOD_AFTER
+#define FLOOD_AFTER 20000        /* expansions before a clean search asks flood() whether there is any way at all */
+#endif
+
+/* 1 if some way of open points and via places joins a goal to a source inside the window, turns and straight runs
+   left out of account: 0 therefore means that the search cannot succeed.  From the goals, for a goal is mostly the
+   end that is boxed in.  Clean searches only (no rip-up). */
+static int flood(Ctx *c, const int *src, int nsrc, const int *goal, int ngoal) {
+    int W = c->W, H = c->H, NL = c->g->nl, hit = 0;
+    size_t n = (size_t)NL * W * H, tail = 0;
+    uint8_t *seen = calloc(n, 1);                /* 1: reached, 2: a source */
+    uint32_t *q = malloc(n * sizeof(uint32_t));
+    if (!seen || !q) { free(seen); free(q); return 1; }
+#define AT(l, i, j) (((size_t)(l) * H + ((j) - c->y0)) * W + ((i) - c->x0))
+    for (int k = 0; k < nsrc + ngoal; k++) {
+        const int *t = k < nsrc ? src + 3 * k : goal + 3 * (k - nsrc);
+        int l = t[0] & 255, i = t[1], j = t[2];
+        if (i < c->x0 || j < c->y0 || i >= c->x0 + W || j >= c->y0 + H || !c->lok[l]) continue;
+        size_t s = AT(l, i, j);
+        if (k < nsrc) seen[s] = 2;
+        else if (seen[s] == 2) hit = 1;
+        else if (!seen[s] && cellcost(c, l, i, j, 0) >= 0) { seen[s] = 1; q[tail++] = (uint32_t)s; }
+    }
+#define REACH(l, i, j) do { size_t t_ = AT(l, i, j); if (seen[t_] == 2) hit = 1; else if (!seen[t_]) { seen[t_] = 1; q[tail++] = (uint32_t)t_; } } while (0)
+    for (size_t h = 0; h < tail && !hit; h++) {
+        int l = (int)(q[h] / ((size_t)W * H)), rem = (int)(q[h] % ((size_t)W * H)), i = c->x0 + rem % W, j = c->y0 + rem / W;
+        for (int d = 0; d < 8; d++)
+            if (cellcost(c, l, i + DX[d], j + DY[d], d & 1) >= 0) REACH(l, i + DX[d], j + DY[d]);
+        int open = -1;
+        for (int m = 0; m < NL; m++) {
+            if (m == l || !c->lok[m] || seen[AT(m, i, j)] == 1 || cellcost(c, m, i, j, 0) < 0) continue;
+            if (open < 0) open = viacost(c, i, j) >= 0;
+            if (open) REACH(m, i, j);
+        }
+    }
+    free(seen); free(q);
+    return hit;
+}
+
 /* A* from the source points to any goal point.
    src, goal: (layer, i, j) triples.  hp: (i, j) pairs the heuristic aims at (nearest one).
    prm: [0] bend cost mm, [1] via cost mm, [2] heuristic weight, [3] rip cost per point (0 = no rip-up),
@@ -476,6 +515,7 @@ int g_search(Grid *g, int net, int rt, int rv, int x0, int y0, int x1, int y1, c
         int i = x0 + rem % W, j = y0 + rem / W;
         if (g->goal[ci] == gc) { found = (int64_t)s; break; }
         if (++exp > maxexp) { stats[0] = (int)exp; return -2; }
+        if (exp == FLOOD_AFTER && c.rip <= 0 && !flood(&c, src, nsrc, goal, ngoal)) { stats[0] = (int)exp; return -1; }
         double gg = e.g;
         /* moves on the layer */
         for (int nd = 0; nd < 8; nd++) {
