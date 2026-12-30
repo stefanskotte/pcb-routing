@@ -1030,3 +1030,30 @@ pads come after that, and another layer pair last.
   Prove it: one build with and one without the memory must be the same. The first version stacked 8 vias on one spot.
 - **Strips before patches.** When supply areas grow, strips get their full width before vias get their surroundings; otherwise a neighbour's patch cut a
   strip that the search had counted as joined. A wider strip rule for all closed the gap too, but took the core supply from 0.8 to 3.0 % loss.
+
+### The leftover signals: cut demand before running the router longer (ECP5-381 module board, 2026-12-30)
+
+Stage: 108 nets, 164 connections left on two signal layers after all buses were frozen.
+
+- **A flat conflict count means demand, not tuning.** Negotiation stood at about 80 nets in conflict. A present cost cap
+  from 30 to 200, a history weight of 5 and 60 rounds changed nothing (79-88). Dropping signals did: 80, then 67, then 53-58.
+  Look for these first: status lines that JTAG can read as well, a second link between two chips, spare header pins, and
+  external pull resistors where both chips have internal ones (check each against its data sheet's reset state).
+- **Strap a chip instead of talking to it.** A display transmitter with configuration pins needs no I2C, interrupt, or
+  power-down lines, so five nets and three resistors go at once.
+- **Freeze a bus only after every ball behind it has a way out.** 19 inner balls were stuck behind frozen buses. One
+  joint integer model of all signals on that side of the FPGA, late ones included, solved it. Signals that all fit one
+  by one can still fail together: when exactly one net has no way, look for one fixed path that took its only exit
+  (here the clock, which was routed first) and close those points to it.
+- **Let the model choose balls and gates.** Forced pairs and forced order cost ways out. Fix only true pairs and clocks.
+- **Run a floor check before each negotiation** (each net alone through the frozen copper): 7 s against 10 minutes, and a
+  net that is blocked alone never lets a round finish. 10 of 108 were blocked: gates against a frozen neighbour,
+  resistors beside a gate, parts in front of a fine-pitch pin.
+- **The router must be able to start at the open end of a frozen track**, with that track's direction, not only at pads.
+- **Work out the grid margin, don't guess it.** If both ends of a step of half length h are at least D from copper, the middle
+  is at least sqrt(D^2 - h^2) away. That allowed 4-6 um instead of 26-37 um, and freed gates 0.175 mm from a via.
+- **Read which balls the placement needs reserved.** Reserve channels in the placer for signals not drawn yet, put pull
+  resistors at the pin or gate early, and place far capacitors last.
+- **Check that last-mile rip-up is switched on.** `LAST_MILE` is 0 by default in the copied router.
+- **A through-hole supply pin counts as an end of its supply area.** The area builder only knew vias, so a header's 5 V
+  pin stayed open.
