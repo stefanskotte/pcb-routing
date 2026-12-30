@@ -922,3 +922,18 @@ pads come after that, and another layer pair last.
 - **Print pin name against net for every chip** from the exported netlist and read it once. ERC does not see a swapped pin when both pins are passive or both are
   bidirectional. Keep a test that every ground pin is on ground and every supply pin on a supply.
 - A symbol typed from memory gets a VERIFY mark until it is checked against the maker's data sheet; a ball count and a bus count do not catch swapped balls.
+
+### Data-sheet pass and first placement of the ECP5-381 module board (2026-12-30)
+
+- **Do the data-sheet pass before layout, and count the power budget in it.** It changed eight things in a schematic that had passed ERC and a pin-name read: two ideal
+  diodes rated 1.5 A against a 2 A load, a crystal with 20 pF load on 15 pF capacitors, a terminator across a clock input that ends the line itself, a clock wired to two
+  inputs where one feeds both blocks, unused serial receivers left open, missing supply ferrites, a missing series resistor and a missing capacitor.
+- **Check a socket's key by measuring a module that fits.** A photo of the present module gave the notch position between two fingers as a fraction of the gap (57 %;
+  the two standard outlines are 57 % and 36 %). The maker's 3D model in the project was of another variant and would have misled.
+- **Find out what lies under a plug-in board before placing it.** The host's parts under the first 19 mm allow only flat parts there. Put the limit in the placer and in a test.
+- **A stock footprint's courtyard may not be your part's.** The radio module without antenna shares its pads with the antenna version, whose courtyard reserves
+  43 x 20 mm. Copy the footprint and give it the right outline; do not override it only in the placer, or DRC reports it 80 times.
+- **A thermal-pad footprint has copper on the other side.** Block those pads (and drilled ones) on both sides, for parts placed before and after.
+- **Put a chip on the side where its balls are.** The first floor plan had the MCU on the left, its FPGA pins on the right: 40-46 mm on eight nets. Look at the longest nets of
+  the first placement before anything else; swapping two connectors on the edge fixed it.
+- **pcbnew:** a footprint must be on a board before `Flip` (else it crashes); load each library footprint once through one plugin object and copy it.
