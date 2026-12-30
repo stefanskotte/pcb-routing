@@ -17,6 +17,7 @@ needs another project's checkout. Numbers from past boards are examples.
 | `references/lessons.md` | what past boards taught; read it before placement, a router run or a cleanup |
 | `references/freerouting.md` | Freerouting's traps, if it is ever used again |
 | `scripts/leftover_grid.py` | maps a board's unrouted connections on a grid (default 10 mm), with each cell's median airline, to find placement clusters (and tell them from traffic passing through); plain Python plus kicad-cli |
+| `scripts/bus_ilp.py` | chooses FPGA pins and paths of a wide bus together, exactly, on two layers with 45-degree rules in the model (needs scipy); try it before a router when pins may be swapped |
 | `scripts/bus_fan.py` | a planar 45-degree fan between two connector rows with the same pin order, on one layer; try it before any router on a cable adapter or carrier |
 | `scripts/diffpair_z.py` | impedance of an outer-layer pair or single track from a 2D field solution, or the width for a target; needs numpy; for layout, the fab's calculator decides before an order |
 | `scripts/bga_escape.py` | how many routing layers a BGA needs, from a ball map or a board; run it with the planned ball use before the layer count and pinout are fixed; plain Python, reads only |

@@ -968,3 +968,17 @@ pads come after that, and another layer pair last.
 - **Give copied footprints their own ids.** pcbnew.FOOTPRINT(cached) keeps the ids of its source, and KiCad's rule check then names the wrong part:
   it reported a capacitor 30 mm away as overlapping the FPGA. Ids made from each item's content also make the saved file repeatable, once tracks,
   vias and zones are sorted. pcbnew's zone filler crashed on a board that was never saved and loaded.
+
+### A 32-bit memory bus between two BGAs on two layers (ECP5-381 module board, 2026-12-30)
+- **Choose pins and paths together.** With the pins fixed first, the grid router left 39 of 60 memory connections open in its first pass (59 s).
+  With any free ball of two banks allowed for any signal, an exact solver routed 58 of 58 on the two outer layers in about a minute, 50 vias, longest
+  22.4 mm (`scripts/bus_ilp.py`). This works because the FPGA's pins are interchangeable; check bank voltage and clock pins first.
+- **Put the drawing rules in the model.** A plain minimum-cost flow also found 58 of 58, but with square corners against balls that cannot be cut at
+  45 degrees: 33 paths could not be redrawn and negotiation still left 14 open. The same grid with 45-degree rules in an integer model needed no router.
+- **A cost per bend made the model hard** (55% gap after 85 s instead of solved in 45 s). Solve without it, then redraw each path in turn with the
+  fewest bends while the others stand.
+- **Order: bus first, small parts after.** The bus copper is drawn before the capacitors and resistors are placed, and the placer keeps clear of it.
+  Reserve the memory's middle channel for its capacitors in the model: it cost no signal.
+- **KiCad's DRC report stops at 499 unconnected items.** On a part-routed board a completeness test that filters that list can miss an open net. Take
+  the net off every pad outside the group first, then check that the list is short.
+- **Via in pad:** the board maker used here advertises filled and capped vias free on six layers, but charges for a 0.2 mm hole with a ring under 0.45 mm.

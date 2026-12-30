@@ -224,5 +224,40 @@ class PairImpedance(unittest.TestCase):
         self.assertLess(abs(far / one / 2 - 1), 0.03); self.assertLess(near, 0.9 * far)
 
 
+class BusIlp(unittest.TestCase):
+    """bus_ilp.py: any pin may take any signal; paths stay legal 45-degree lines."""
+
+    def setUp(self):
+        try: import scipy  # noqa: F401
+        except ImportError: self.skipTest("needs scipy")
+
+    def test_paths_are_disjoint_and_45_degrees(self):
+        import bus_ilp
+        src = {(0, 0, 2 * k): "s%d" % k for k in range(4)}
+        dst = {(0, 14, 2 * k): "p%d" % k for k in range(5)}
+        shut = {(0, 7, j) for j in range(9) if j != 4}          # a wall on the top layer with one gap: the others go below
+        out = bus_ilp.route((15, 9), src, dst, shut, limit=30)
+        self.assertEqual(set(out), set(src.values()))
+        self.assertEqual(len({e for e, _ in out.values()}), 4)
+        points = [p for _, path in out.values() for p in path]
+        self.assertEqual(len(points), len(set(points)))
+        self.assertFalse(set(points) & shut)
+        for _, path in out.values():
+            last = None
+            for a, b in zip(path, path[1:]):
+                if a[0] != b[0]:
+                    self.assertEqual((a[1] + a[2]) % 2, 0)
+                    last = None
+                    continue
+                d = bus_ilp.DIRS.index((b[1] - a[1], b[2] - a[2]))
+                self.assertIn(0 if last is None else (d - last) % 8, (0, 1, 7))
+                last = d
+
+    def test_no_answer(self):
+        import bus_ilp
+        shut = {(l, 3, j) for l in (0, 1) for j in range(5)}
+        self.assertEqual(bus_ilp.route((7, 5), {(0, 0, 2): "a"}, {(0, 6, 2): "b"}, shut, limit=10), {})
+
+
 if __name__ == '__main__':
     unittest.main()
