@@ -946,6 +946,9 @@ pads come after that, and another layer pair last.
 - **An edge connector's outline is a U, not a block.** Its bounding box made the placer treat 26 mm of free board as taken; model fingers and latch arms as separate boxes.
   When a placer says "no place" on a half-empty board, print its blocked boxes first. (module board, 2026-12-30)
 - **Check neighbours through a coarse grid of cells** in a placer instead of against every box: over 60 s -> 10 to 35 s a run. (module board, 2026-12-30)
+- **Ask early whether one USB-C port can do the work of two.** A 24-pin port has its own pins for USB 2.0, the fast lanes and 5 V. Check in the data sheets: the CC chip
+  pulls down without power and at reset (a blank board must still get 5 V), the 5 V output switch is off by default and blocks backwards, at most 10 uF on VBUS.
+  It saved a 16-pin connector and about 100 mm2. (module board, 2026-12-30)
 - **Look for the short-body version of a connector:** a push-pull microSD socket is 5.5 mm deep against 15 to 17 mm for the common ones; the card stands out about 10 mm.
   (module board, 2026-12-30)
 - **pcbnew:** a footprint must be on a board before `Flip` (else it crashes); load each library footprint once through one plugin object and copy it.
