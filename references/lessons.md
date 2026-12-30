@@ -994,3 +994,19 @@ pads come after that, and another layer pair last.
   resistors at the far end and the 25 MHz oscillator 40 mm from its ball. List them as net, net, place and direction with the bus copper.
 - **Always run an unchanged control copy through the fault tests.** Here KiCad's rule check ran on a copied board without the project file beside it, so
   it failed on every copy and "caught" all 18 faults, one of which nothing else covered. Copy the project's rules along, and expect the control to pass.
+
+### Many supplies on one and a half inner layers (ECP5-381 module board, 2026-12-30)
+- **Dividing a power layer is a routing problem: negotiate it.** 13 supplies besides ground, 716 pads. Joining the vias of one net after the other left 71 vias cut
+  off. Letting all nets search again and again with rising prices for shared cells (0.2 mm grid, two layers, a small C program) settled in 18 rounds with
+  none left, in about a second; then the areas grow into what is free.
+- **Let the plane's own net take part.** Strips of other supplies in the 3.3 V plane cut off the 3.3 V regulator's own coil until 3.3 V negotiated too.
+- **Joined is not enough: calculate the voltage drop.** A sheet model on a 0.1 mm grid takes 4 s for 13 nets. It found the FPGA core fed through one
+  gap in the ball field (54 mV of 1.1 V at 1 A), closed in by a weak supply's ring round the core. Moving the regulator 25 mm nearer did not help; pushing the weak
+  supplies to the other layer did (16 mV). Draw where the voltage falls before changing anything.
+- **Plane clearance under a 0.8 mm BGA:** 0.45 mm vias leave 0.35 mm; with 0.15 mm clearance 0.05 mm of copper is left, less than the fill's least width.
+  0.10 mm leaves 0.15 mm.
+- **KiCad reads a zone's second outline as a hole.** An area of several pieces, saved as one zone, came back mostly empty. One zone for each piece, without
+  holes, the smaller ones with the higher priority.
+- **pcbnew.ZONE.SetOutline takes the object over** and Python frees it too: a crash at the next save. Append the points to z.Outline().
+- **A board copied without its project file gets the default 0.2 mm clearance.** Trial boards then showed cuts that were not there.
+- **A capacitor under a dense bus can have no via at all.** Test for via room when placing decoupling, not after.
