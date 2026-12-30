@@ -935,5 +935,17 @@ pads come after that, and another layer pair last.
   43 x 20 mm. Copy the footprint and give it the right outline; do not override it only in the placer, or DRC reports it 80 times.
 - **A thermal-pad footprint has copper on the other side.** Block those pads (and drilled ones) on both sides, for parts placed before and after.
 - **Put a chip on the side where its balls are.** The first floor plan had the MCU on the left, its FPGA pins on the right: 40-46 mm on eight nets. Look at the longest nets of
-  the first placement before anything else; swapping two connectors on the edge fixed it.
+  the first placement before anything else. **But never trade a high-speed connector for it:** swapping two connectors on the edge shortened
+  those slow nets and put the MCU between the FPGA's serial lanes and their connector, with the coupling capacitors scattered over both sides up to 6 mm apart. Slow
+  controller nets may be 40 mm long. (module board, 2026-12-30)
+- **High-speed lanes are placed first, as one fixed group:** connector straight in line with the serial balls, each pair's capacitors side by side on one side, and a
+  test that says so (same side, at most 1.05 mm apart). Where a pair would cross itself, exchange P and N in the schematic if the chip can invert that lane, and write the
+  needed register setting in the specification. (module board, 2026-12-30)
+- **Height of a plug-in board:** big chips low, just above the fingers, connectors along the outer edge, tall connectors over flat parts of the other side: 58 -> 46 mm with
+  the same parts. Check the shell pins of through-hole connectors against what stands behind them. (module board, 2026-12-30)
+- **An edge connector's outline is a U, not a block.** Its bounding box made the placer treat 26 mm of free board as taken; model fingers and latch arms as separate boxes.
+  When a placer says "no place" on a half-empty board, print its blocked boxes first. (module board, 2026-12-30)
+- **Check neighbours through a coarse grid of cells** in a placer instead of against every box: over 60 s -> 10 to 35 s a run. (module board, 2026-12-30)
+- **Look for the short-body version of a connector:** a push-pull microSD socket is 5.5 mm deep against 15 to 17 mm for the common ones; the card stands out about 10 mm.
+  (module board, 2026-12-30)
 - **pcbnew:** a footprint must be on a board before `Flip` (else it crashes); load each library footprint once through one plugin object and copy it.
