@@ -982,3 +982,15 @@ pads come after that, and another layer pair last.
 - **KiCad's DRC report stops at 499 unconnected items.** On a part-routed board a completeness test that filters that list can miss an open net. Take
   the net off every pad outside the group first, then check that the list is short.
 - **Via in pad:** the board maker used here advertises filled and capped vias free on six layers, but charges for a 0.2 mm hole with a ring under 0.45 mm.
+
+### A display bus, slow buses and clocks around the same FPGA (ECP5-381 module board, 2026-12-30)
+- **Give each bus a row of gates at the edge of the ball field.** Outside the gates the way to the chip is a plain fan drawn by hand-written rules;
+  inside them the solver picks balls and paths. 23 signals took 1 s; six card signals joined the 58 of the memory model at no extra solving time (45 s).
+- **Fix the first step's direction at a gate** (45 degrees at most from the way the track goes on). Without that the model and the outer track met in a
+  90-degree corner.
+- **Let the solver say "impossible".** 16 display lines on the top alone were proven infeasible in seconds, so two of them dip to the bottom at the
+  FPGA. A router would only have failed without telling why.
+- **Series resistors and oscillators belong in the drawing, not in the placer's hands.** A placer that pulls parts towards all their nets put three clock
+  resistors at the far end and the 25 MHz oscillator 40 mm from its ball. List them as net, net, place and direction with the bus copper.
+- **Always run an unchanged control copy through the fault tests.** Here KiCad's rule check ran on a copied board without the project file beside it, so
+  it failed on every copy and "caught" all 18 faults, one of which nothing else covered. Copy the project's rules along, and expect the control to pass.
