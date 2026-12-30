@@ -1074,3 +1074,34 @@ Stage: 89 nets, 137 connections on two signal layers, four placement variants (`
   pull-ups on the far side of a chip, and four were status lines that another chip reports anyway. That took 11 of the
   137 connections away.
 - **Parts that belong in a gap need an exception from the keep-away ring round the chips**, or the placer sends them 13 mm away.
+
+### From a few open nets to none, and what a clean DRC does not show (ECP5-381 module board, 2026-12-30)
+
+Two signal layers, 78 nets left for the router. Code: `references/code/grid_route_2layer.py` with `route_core_2layer.c` (keep-outs, inner
+outline, fixed track ends with a direction, `reach`).
+
+- **Closing.** Dropping a few signals that another chip reports anyway and moving one chip by 1 mm took 5-10 open to 0. After that, all 80 nets
+  (121 links) closed from nothing in 291 s: negotiation, then straight into `drift`. Accept a try that is one worse, up to three above the best.
+- **Ask `reach` once before a search gets a large window**: a flood fill says whether any way exists.
+- **A straightening pass must know the direction of fixed track ends**, or it makes corners where its line meets fixed copper.
+- **Fixed copper changed after routing? Reopen only the nets it hits.** New power vias hit 17 nets (28 links): closed in 285 s, one seed of three.
+  A later change (24 links, 12 nets): 31 s and 108 s, two of three. Run a few seeds side by side.
+- **DRC does not see current.** With 0 errors and 0 unconnected, a 1.5 A supply had one via and a switching node was 0.1 mm wide. Keep a table
+  (part, pin -> ampere), give each pad a via per 0.7 A (0.2 mm hole), draw switching nodes as wide as the chip's pad, and test it.
+- **DRC does not see an edge connector's contact area either.** Supply vias stood in the gold fingers where the socket's springs rub. Start the
+  via search at the finger's head and test: no via there, no track except one straight down inside its own finger.
+- **Nor does it see capacitors far from their pins.** Measure pin -> nearest capacitor of the same net. A net spread over the board can have all
+  its capacitors at one end: the USB connector's was 42 mm away. Moving capacitors once the signals stand gained little (5 placed or moved; few
+  had room), so reserve that room before routing.
+- **Putting a part back after a failed move: restore its copper exactly.** Finding it again left two ground pads open.
+- **Mutants need an untouched control.** It showed that a new test was wrong, not the board.
+- Plan supply areas round the finished signal vias. Resistors to one supply may share a via. A light and its resistor belong side by side.
+
+### Ordering a small six-layer board with gold fingers at JLCPCB (same board, read on 2026-12-30: check again)
+
+- Stackup JLC06101H-3313 is six layers at 1.0 mm (0.0994 mm prepreg, er 4.1; inner copper 15.2 um). Vias are filled and capped as standard on six layers.
+- Two-sided assembly means Standard, not Economic: at least 70 x 70 mm, so a smaller board gets rails. Say where they may not go: fingers,
+  key slot, latch notches, connector openings.
+- Gold fingers need ENIG. No bevel on boards under 50 x 50 mm.
+- Compare the connector's full order number, suffix included, with the list in the land pattern's name or description.
+- `check_fab.py` knows no zero turn for QFN, BGA, WSON or connectors. List where pin 1 must be seen and compare it with the order preview.

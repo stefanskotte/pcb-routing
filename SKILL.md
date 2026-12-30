@@ -22,6 +22,7 @@ needs another project's checkout. Numbers from past boards are examples.
 | `scripts/diffpair_z.py` | impedance of an outer-layer pair or single track from a 2D field solution, or the width for a target; needs numpy; for layout, the fab's calculator decides before an order |
 | `scripts/bga_escape.py` | how many routing layers a BGA needs, from a ball map or a board; run it with the planned ball use before the layer count and pinout are fixed; plain Python, reads only |
 | `references/code/diagnose_leftovers_lenice.py` | why each open connection stays open: pin escape or corridor, blocked by routed or by fixed copper (placement), with the blocking nets and layers; uses `grid_route_lenice.diagnose_open` |
+| `references/code/grid_route_2layer.py` | the same router for a board with two signal layers, keep-outs and copper that is already fixed; with `route_core_2layer.c` |
 | `references/code/` | copies of the A* routers and cleanup passes, to adapt; `grid_route_lenice.py` has negotiation with a plateau stop, exact resume (history saved), last-mile rip-up and the per-net via optimiser; `place_lenice.py` has the local placement mode for adding a block |
 
 **Start here**
