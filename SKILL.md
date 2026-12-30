@@ -18,6 +18,7 @@ needs another project's checkout. Numbers from past boards are examples.
 | `references/freerouting.md` | Freerouting's traps, if it is ever used again |
 | `scripts/leftover_grid.py` | maps a board's unrouted connections on a grid (default 10 mm), with each cell's median airline, to find placement clusters (and tell them from traffic passing through); plain Python plus kicad-cli |
 | `scripts/bus_fan.py` | a planar 45-degree fan between two connector rows with the same pin order, on one layer; try it before any router on a cable adapter or carrier |
+| `scripts/diffpair_z.py` | impedance of an outer-layer pair or single track from a 2D field solution, or the width for a target; needs numpy; for layout, the fab's calculator decides before an order |
 | `scripts/bga_escape.py` | how many routing layers a BGA needs, from a ball map or a board; run it with the planned ball use before the layer count and pinout are fixed; plain Python, reads only |
 | `references/code/diagnose_leftovers_lenice.py` | why each open connection stays open: pin escape or corridor, blocked by routed or by fixed copper (placement), with the blocking nets and layers; uses `grid_route_lenice.diagnose_open` |
 | `references/code/` | copies of the A* routers and cleanup passes, to adapt; `grid_route_lenice.py` has negotiation with a plateau stop, exact resume (history saved), last-mile rip-up and the per-net via optimiser; `place_lenice.py` has the local placement mode for adding a block |

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """python3 test_tools.py: the skill's checker on small made-up boards. Run after changing anything in scripts/."""
 import json
+import math
 import os
 import sys
 import tempfile
@@ -202,6 +203,25 @@ class BgaEscape(unittest.TestCase):
             with open(f, 'w') as h:
                 h.write('(kicad_pcb (footprint "x" (layer "F.Cu") (at 10 10) (property "Reference" "U1")' + pads + '))')
             self.assertEqual(bga_escape.read_board(f, 'U1', {'GND'}), ['ps', 'sn'])
+
+class PairImpedance(unittest.TestCase):
+    def setUp(self):
+        try: import diffpair_z
+        except ImportError: self.skipTest('numpy is not installed')
+        self.d = diffpair_z
+
+    def textbook(self, w, h, er, t):
+        """Hammerstad's microstrip formula with the thickness correction, for w >= h."""
+        u = w / h + t / h / math.pi * (1 + math.log(2 * h / t)); e = (er + 1) / 2 + (er - 1) / 2 / math.sqrt(1 + 12 / u)
+        return 376.73 / math.sqrt(e) / (u + 1.393 + 0.667 * math.log(u + 1.444))
+
+    def test_single_track_agrees_with_the_formula(self):
+        for w, h, er, t in ((0.2, 0.1, 4.1, 0.0125), (0.4, 0.2, 4.2, 0.0125), (0.3, 0.1, 3.5, 0.0125)):
+            z = self.d.z(w, 0, h, t, er, mask=0, single=True); self.assertLess(abs(z / self.textbook(w, h, er, t) - 1), 0.04, (w, h, er, z))
+
+    def test_a_wide_pair_is_two_single_tracks_and_a_close_one_is_less(self):
+        one = self.d.z(0.15, 0, 0.1, 0.035, 4.1, single=True); far = self.d.z(0.15, 1.0, 0.1, 0.035, 4.1); near = self.d.z(0.15, 0.1, 0.1, 0.035, 4.1)
+        self.assertLess(abs(far / one / 2 - 1), 0.03); self.assertLess(near, 0.9 * far)
 
 
 if __name__ == '__main__':

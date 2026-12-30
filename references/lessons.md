@@ -952,3 +952,19 @@ pads come after that, and another layer pair last.
 - **Look for the short-body version of a connector:** a push-pull microSD socket is 5.5 mm deep against 15 to 17 mm for the common ones; the card stands out about 10 mm.
   (module board, 2026-12-30)
 - **pcbnew:** a footprint must be on a board before `Flip` (else it crashes); load each library footprint once through one plugin object and copy it.
+
+### First copper: high-speed lanes from a BGA to a USB-C connector (ECP5-381 module board, 2026-12-30)
+- **Check a library BGA footprint against the chip maker's own pad table.** KiCad's 381-ball ECP5 footprint has 0.60 mm copper with a 0.50 mm
+  mask opening; Lattice's note (FPGA-TN-02024 5.7, table 3.2) asks for a 0.30 mm opening. With 0.40 mm copper the gap between balls grows from
+  0.20 to 0.40 mm. An older copy of the same note on a mirror had other numbers: take the current one from the maker.
+- **Look for missing balls in the outermost row.** A pair one row in leaves through such a gap (1.6 mm between neighbours) on the top, no via.
+  One conductor goes straight, the other joins it with one 45-degree turn.
+- **Change a pair's spacing only at a turn, a pad or a via.** The two tracks of a 45-degree pair may meet the next straight run at any spacing, because
+  each corner sits where its own two lines cross. So 0.27 mm pitch becomes the connector's 0.5 mm with no jog.
+- **Skew mostly cancels itself.** With 45-degree turns only, a track is longer than its straight run by 0.41 x its sideways travel. Choosing at the ball which
+  conductor goes straight brought three of four lanes to under 0.1 mm without any meander; the fourth has 0.43 mm (under 3 ps).
+- **A two-row USB-C connector:** front-row lanes stay on the top, rear-row lanes go down and come up between the rows (0.4 mm vias at the
+  0.5 mm pin pitch, 0.1 mm apart). One protection chip per lane, turned so that the unused half points away, keeps every lane straight.
+- **Give copied footprints their own ids.** pcbnew.FOOTPRINT(cached) keeps the ids of its source, and KiCad's rule check then names the wrong part:
+  it reported a capacitor 30 mm away as overlapping the FPGA. Ids made from each item's content also make the saved file repeatable, once tracks,
+  vias and zones are sorted. pcbnew's zone filler crashed on a board that was never saved and loaded.
