@@ -909,3 +909,16 @@ result as a lower bound, not a promise.
 **Do it at schematic time.** Run the tool with the planned ball use before you choose the layer count. If one layer is
 missing by a few balls, move those nets to shallower balls or drop spare nets first; finer tracks or filled vias in the
 pads come after that, and another layer pair last.
+
+### Pin plan and schematic from code, before layout (ECP5-381 module board, 2026-12-30)
+
+- **Let a program choose the balls.** Each net asks for a place along the chip's outline, taken from the connector finger or chip ball it goes
+  to; a minimum-cost assignment keeps that order and prefers the outer rings. 211 of 226 I/O balls plus the fixed ones came out on top + 1
+  routing layer at the first try (103 on top, 108 below, 0.1/0.1 mm). The map goes straight into `bga_escape.py`, and a test keeps it at two layers.
+- **One wide memory in a ball package beats two narrow TSOPs.** One 32-bit BGA90 is 8 x 13 mm (104 mm2) against about 530 mm2 for two TSOP-II-54, and clock,
+  address and command lines have one load each. Check stock in both packages before settling: the parts in stock differed.
+- **Read a socket's signals from the wiring, not from net names.** Two nets of the host were named after FPGA pads that do not exist. Following
+  them through the bus switches gave the real signals; the other names were checked the same way.
+- **Print pin name against net for every chip** from the exported netlist and read it once. ERC does not see a swapped pin when both pins are passive or both are
+  bidirectional. Keep a test that every ground pin is on ground and every supply pin on a supply.
+- A symbol typed from memory gets a VERIFY mark until it is checked against the maker's data sheet; a ball count and a bus count do not catch swapped balls.
