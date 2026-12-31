@@ -1097,6 +1097,22 @@ outline, fixed track ends with a direction, `reach`).
 - **Mutants need an untouched control.** It showed that a new test was wrong, not the board.
 - Plan supply areas round the finished signal vias. Resistors to one supply may share a via. A light and its resistor belong side by side.
 
+### A two-signal-layer carrier: 150-pin slot, seven bus chips, SO-DIMM socket (2026-12-31)
+
+40 parts, 146 routed nets, four layers (signals, ground, supply, signals), 0.13 mm tracks, vias 0.5/0.3 mm, `grid_route_2layer.py`.
+
+- **Start the present-congestion price low.** At 0.6 from round one the shared ground priced itself out and rounds took minutes. 0.03, growing
+  1.6x to a cap of 1.5, with small rip-up windows first (4 mm), gave rounds of 10-20 s.
+- **Width decided it, not effort.** With the chips close to the socket a run stuck at 4 open after 25 min; 2.5 mm more channel closed in 861 s.
+  A run with 0.15 mm tracks was further behind and was stopped. A higher history cap was no better (67 against 57 conflicts at round 7).
+- **Straightening staircases after closing:** re-route only the nets that have them on the bare board, with a minimum run of 1.02 mm, and let a
+  net that finds no better way keep its old copper. Without that fallback two runs hung at 2-3 open; with it all stayed connected.
+  Give clocks and strobes the 1.02 mm minimum from the first round, so that they never need it.
+- **Look at the outline before routing.** A photo of an existing card for the same slot showed two outline faults (board over the connector's
+  mouth, no room for a neighbour), which cost a full re-route. Ask for such a photo first.
+- **Check the board's size against the maker's price steps** (100 x 100 mm) before routing; 101 mm would have cost more for nothing.
+- **Supply drop on the plane:** solve the filled polygon as a resistor grid (0.1 mm, 1 mohm per square for 0.5 oz). It takes seconds.
+
 ### Ordering a small six-layer board with gold fingers at JLCPCB (same board, read on 2026-12-30: check again)
 
 - Stackup JLC06101H-3313 is six layers at 1.0 mm (0.0994 mm prepreg, er 4.1; inner copper 15.2 um). Vias are filled and capped as standard on six layers.
