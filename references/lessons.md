@@ -825,6 +825,10 @@ in about ten runs; what made the difference, in order of effect:
   older board that was built and works as a control: same part numbers and rotation offsets there (117 parts) passed too.
 - The rotation offsets (TSSOP and SOIC +270, SOT-23 +180, LED 0) are a convention, not JLC's library. Put a table "pin 1 as seen from the top"
   in the order sheet, so the placement preview can be judged part by part.
+- **The table was wrong for 2 of 13 kinds on one small carrier** (A1200 carrier, 2027-01-02, seen in the order page's preview): an AP2112K in "SOT-25-5" lies in JLC's
+  library with its three pins down at rotation 0, a quarter turn from the SOT-23 rule, and a 200-pin SO-DIMM socket lies with its latches down. TSSOP-14 and -48 and the small
+  passives were right. A package check that uses the same table says PASS, so it proves nothing here. Ask for a picture of the preview before the order is paid, for every
+  board and every variant made from the same table; keep the correction by LCSC code, not by package, and give it to `check_fab.py --seen CODE=DEG`.
 - **A part with an LCSC code is not always JLC's to fit.** Decide by who fits it (a hand-fitted list), not by whether a code exists. KiCad's
   raw position file also lists hand-fitted parts and fiducials: cut it to the assembled parts, or somebody uploads it.
 - **A named stackup can rule out Economic assembly.** JLC's assembly page (2026-12-23): Economic takes 2, 4 or 6 layers, one side, standard

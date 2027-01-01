@@ -134,7 +134,7 @@ class CheckFab(unittest.TestCase):
     PCB = ('(kicad_pcb\n\t(footprint "x:SOT-23-5"\n\t\t(property "Reference" "U1")\n\t\t(attr smd%s)\n\t)'
            '\n\t(via\n\t\t(drill 0.3)\n\t)\n)')
 
-    def run_it(self, cpl='U1,10,-20,Top,180', bom='x,U1,SOT-23-5,C1', drop='', hole='X1Y1\n', edge=4, attr='', mirror=1):
+    def run_it(self, cpl='U1,10,-20,Top,180', bom='x,U1,SOT-23-5,C1', drop='', hole='X1Y1\n', edge=4, attr='', mirror=1, seen=None):
         import check_fab
         import zipfile
         head = '%%TF.FileFunction,%s*%%\n%%FSLAX46Y46*%%\n%%MOMM*%%\n'
@@ -153,10 +153,15 @@ class CheckFab(unittest.TestCase):
             for name, text in (('b', 'Comment,Designator,Footprint,LCSC\n' + bom), ('c', 'Designator,Mid X,Mid Y,Layer,Rotation\n' + cpl),
                                ('p', self.PCB % attr)):
                 with open(p(name), 'w') as f: f.write(text + '\n')
-            return check_fab.check(p('g.zip'), p('b'), p('c'), p('p'), 2)[0]
+            return check_fab.check(p('g.zip'), p('b'), p('c'), p('p'), 2, seen)[0]
 
     def test_good(self):
         self.assertEqual(self.run_it(), [])
+
+    def test_what_the_preview_showed_goes_before_the_table(self):
+        self.assertEqual(self.run_it(cpl='U1,10,-20,Top,270', seen={'C1': 0.0}), [])
+        self.assertNotEqual(self.run_it(seen={'C1': 0.0}), [])
+        self.assertEqual(self.run_it(seen={'C2': 0.0}), [])
 
     def test_each_fault_is_found(self):
         for fault in (dict(cpl='U1,10,-20,Top,90'), dict(cpl='U1,10.2,-20,Top,180'), dict(cpl='U1,10,-20,Bottom,180'),

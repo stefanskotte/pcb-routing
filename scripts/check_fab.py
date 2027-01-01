@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a finished JLCPCB package (Gerber zip, BOM, CPL) without the code that made it.
 
-    python3 check_fab.py gerbers.zip bom.csv cpl.csv [--pcb board.kicad_pcb] [--layers N] [--json out.json]
+    python3 check_fab.py gerbers.zip bom.csv cpl.csv [--pcb board.kicad_pcb] [--layers N] [--json out.json] [--seen LCSC=DEG ...]
 
 Plain Python, reads only. Everything about the copper, the outline and the holes is read from the zip; pad names and pin
 numbers come from the X2 attributes (%TO.P) KiCad writes in the outer copper files. The board file, if given, is read
@@ -18,7 +18,8 @@ Checked:
   the pins count counter-clockwise from the top (not mirrored)
 
 ZERO is the convention of the community rotation tables. It is not JLC's own library: the placement preview at order
-time has the last word. Packages not in ZERO, with more than two pads, are reported as "no convention".
+time has the last word. --seen C12345=0 puts what the preview showed for one LCSC code (direction of pin 1 -> pin 2 at
+CPL rotation 0) before ZERO. Packages not in ZERO, with more than two pads, are reported as "no convention".
 """
 import argparse
 import collections
@@ -112,7 +113,7 @@ def angle(a, b):
     return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 360
 
 
-def check(zip_path, bom_path, cpl_path, pcb=None, layers=None):
+def check(zip_path, bom_path, cpl_path, pcb=None, layers=None, seen_at=None):
     bad, info = [], {}
     with zipfile.ZipFile(zip_path) as z:
         files = {n: z.read(n).decode("ascii") for n in z.namelist() if not n.endswith("/")}
@@ -170,6 +171,7 @@ def check(zip_path, bom_path, cpl_path, pcb=None, layers=None):
             if holes[k] != want:
                 bad.append("%s holes %s, board %s" % (k, dict(holes[k]), dict(want)))
 
+    codes = {d.strip(): r.get("LCSC") or r.get("LCSC Part #") or r.get("LCSC Part Number") for r in rows for d in r["Designator"].split(",")}
     parts, worst = [], 0.0
     for r in cpl:
         ref, x, y, rot = r["Designator"], float(r["Mid X"]), float(r["Mid Y"]), float(r["Rotation"])
@@ -188,7 +190,8 @@ def check(zip_path, bom_path, cpl_path, pcb=None, layers=None):
             info.setdefault("no_pins_1_and_2", []).append(ref)       # one-pad parts, BGAs: check in the preview
             continue
         seen = angle(at["1"], at["2"])
-        zero = next((d for pat, d in ZERO if re.match(pat, package.get(ref, ""))), None)
+        zero = (seen_at or {}).get(codes.get(ref))
+        zero = zero if zero is not None else next((d for pat, d in ZERO if re.match(pat, package.get(ref, ""))), None)
         verdict = "no convention"
         if side == "Bot":
             seen = (180 - seen) % 360
@@ -216,8 +219,9 @@ def main(argv=None):
     a.add_argument("--pcb")
     a.add_argument("--layers", type=int)
     a.add_argument("--json")
+    a.add_argument("--seen", action="append", default=[], metavar="LCSC=DEG")
     o = a.parse_args(argv)
-    bad, info = check(o.gerbers, o.bom, o.cpl, o.pcb, o.layers)
+    bad, info = check(o.gerbers, o.bom, o.cpl, o.pcb, o.layers, {k: float(v) for k, v in (t.split("=") for t in o.seen)})
     if o.json:
         with open(o.json, "w") as f:
             json.dump({"bad": bad, **info}, f, indent=1)
