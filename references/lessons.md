@@ -1132,6 +1132,13 @@ outline, fixed track ends with a direction, `reach`).
 - **Render the assembly, not only the board:** export the module as STEP (`kicad-cli pcb export step --subst-models --user-origin 0x0mm`), attach
   it to the socket's footprint in a scratch copy, and add plain VRML boxes for parts without a model. It shows a wrong way round at once.
 
+### Pull-ups that hold drivers off must beat the FPGA's own pull-down (two carriers, 2027-01-01)
+- Before configuration an ECP5's user pins are three-stated with a weak pull-down of 30 to 150 uA (data sheet table 3.7, sysCONFIG guide). Through a 10k pull-up that is up to 1.5 V: an
+  enable meant to sit high may sit at 1.8 V, below the 2.0 V a 74LVC input needs. Bus drivers could then be half on at every power-up. "10k is a normal pull-up" passed the review; the sum did not.
+- Work it out for each line: supply at its lowest - R at its highest x (FPGA pull + FPGA leakage + 5 uA per chip input) must stay above VIH with margin. 4.7k gave 2.3 V or more here. Put the sum in a test that reads the
+  board's values.
+- Found after the fab package was made, but before the order: a changed value in the same footprint left Gerbers and placement file byte for byte the same in content; only the BOM changed. Compare the unpacked files to prove it.
+
 ### Ordering a small six-layer board with gold fingers at JLCPCB (same board, read on 2026-12-30: check again)
 
 - Stackup JLC06101H-3313 is six layers at 1.0 mm (0.0994 mm prepreg, er 4.1; inner copper 15.2 um). Vias are filled and capped as standard on six layers.
