@@ -829,6 +829,10 @@ in about ten runs; what made the difference, in order of effect:
   library with its three pins down at rotation 0, a quarter turn from the SOT-23 rule, and a 200-pin SO-DIMM socket lies with its latches down. TSSOP-14 and -48 and the small
   passives were right. A package check that uses the same table says PASS, so it proves nothing here. Ask for a picture of the preview before the order is paid, for every
   board and every variant made from the same table; keep the correction by LCSC code, not by package, and give it to `check_fab.py --seen CODE=DEG`.
+- **On a dense 6-layer module the same table was wrong for 10 of 29 oriented parts** (FPGA module, 2027-01-02): a 90-ball BGA, two WSONs, a QFN-60, SOT-23-6 and SOT-25-5 parts and a polarised inductor.
+  Two codes of one regulator family (3.3 V and 2.5 V) lie a quarter turn apart in JLC's library, so one code says nothing about the next. What worked: draw the board's own pin 1 over the preview picture
+  (calibrate on the board outline), compare it with JLC's pink dot per part, and compute the turn. JLC's angle counts counter-clockwise seen from the part's own side on BOTH sides (checked on parts used
+  on both). A part without a 3D model (the FPGA here) shows only bare pads: name its ball A1 corner in the order remark and have JLC confirm it. LED marks are too small in a full-board picture: zoom in.
 - **A part with an LCSC code is not always JLC's to fit.** Decide by who fits it (a hand-fitted list), not by whether a code exists. KiCad's
   raw position file also lists hand-fitted parts and fiducials: cut it to the assembled parts, or somebody uploads it.
 - **A named stackup can rule out Economic assembly.** JLC's assembly page (2026-12-23): Economic takes 2, 4 or 6 layers, one side, standard
