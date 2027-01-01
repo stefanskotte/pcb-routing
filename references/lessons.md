@@ -1113,6 +1113,25 @@ outline, fixed track ends with a direction, `reach`).
 - **Check the board's size against the maker's price steps** (100 x 100 mm) before routing; 101 mm would have cost more for nothing.
 - **Supply drop on the plane:** solve the filled polygon as a resistor grid (0.1 mm, 1 mohm per square for 0.5 oz). It takes seconds.
 
+### The same carrier for a 120-pin stacking bus: what the second variant taught (2027-01-01)
+
+41 parts, 60 signals to the SO-DIMM socket, two rows of 120 through-hole pins, four layers, generated from the first card's scripts.
+
+- **"All connected" from the router is a claim; KiCad's DRC is the answer.** The router reported 0 open, DRC 1 unconnected: the straightener had
+  moved a track off a via that stood in the *middle* of a segment (0.42 mm beside it). It protected T joints at track ends, not vias inside a
+  segment. Fixed in both `grid_route_*.py` copies (`_vias_inside`, and `_pieces`: a net that falls into more pieces keeps its old copper),
+  with a test that fails without the fix. Run DRC after every pass that moves copper, and put nets that DRC calls cut or dangling on the
+  next tidy pass's list.
+- **Channel width again:** at round 39 the card with 2.6 mm more channel had 29 nets in conflict against 55, and closed in 1661 s; the narrow one
+  was still at 7 open then. Run both widths side by side when the size matters, and give the small one its chance.
+- **Size only matters at a price step.** A connector fixed the card's depth at 95 mm, so making it narrower than 100 mm saved nothing.
+- **Reuse the module's pin plan** when a second carrier takes the same module: keep the signal-to-pin table identical and pin it with a hash in
+  a test, so one FPGA file fits both carriers.
+- **Two sources for a connector's pins:** the maker's card template and the maker's own adapter board agreed on all 120 pins and places. Compare
+  them by script, numbers and coordinates, before drawing anything.
+- **Render the assembly, not only the board:** export the module as STEP (`kicad-cli pcb export step --subst-models --user-origin 0x0mm`), attach
+  it to the socket's footprint in a scratch copy, and add plain VRML boxes for parts without a model. It shows a wrong way round at once.
+
 ### Ordering a small six-layer board with gold fingers at JLCPCB (same board, read on 2026-12-30: check again)
 
 - Stackup JLC06101H-3313 is six layers at 1.0 mm (0.0994 mm prepreg, er 4.1; inner copper 15.2 um). Vias are filled and capped as standard on six layers.

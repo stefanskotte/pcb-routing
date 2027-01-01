@@ -259,5 +259,28 @@ class BusIlp(unittest.TestCase):
         self.assertEqual(bus_ilp.route((7, 5), {(0, 0, 2): "a"}, {(0, 6, 2): "b"}, shut, limit=10), {})
 
 
+class StraightenKeepsVias(unittest.TestCase):
+    """The reference routers' straightener on a track with vias inside its segments (no board, KiCad or C core needed)."""
+    def run_one(self, name):
+        import importlib.util
+        import types
+        from unittest import mock
+        code = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'references', 'code')
+        spec = importlib.util.spec_from_file_location(name, os.path.join(code, name + '.py')); m = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {'pcbnew': mock.MagicMock()}), mock.patch.object(sys, 'path', [code, *sys.path]): spec.loader.exec_module(m)
+        vias = [(90, 0), (200, 10)]
+        segs = [(1, (0, 0), (100, 0)), (1, (100, 0), (110, 10)), (1, (110, 10), (300, 10)), (0, (90, -60), (90, 0)), (0, (200, 10), (200, 70))]
+        r = types.SimpleNamespace(routed={'N': {'segs': segs, 'vias': vias}}, pads=[], heads={}, fixed_vias={}, g=None, pad_cells=lambda n: [], ij=lambda x, y: (x, y),
+                                  net_id=lambda n: 1, rule=lambda n: (.13, .13), reqs=lambda n: (None, None), excess_um=lambda n: 0, core=types.SimpleNamespace(g_seg_free=lambda *a: 1))
+        r.rip = lambda nets: [r.routed.pop(n) for n in nets]
+        r.add_routed = lambda n, s, v: r.routed.update({n: {'segs': s, 'vias': v}})
+        m.straighten(r); got = r.routed['N']['segs']
+        for v in vias:
+            for k in (0, 1):
+                self.assertTrue(any(kk == k and (v in (a, b) or (m._dir(a, v) is not None and m._dir(a, v) == m._dir(v, b))) for kk, a, b in got), (name, v, k, got))
+
+    def test_2layer(self): self.run_one('grid_route_2layer')
+    def test_lenice(self): self.run_one('grid_route_lenice')
+
 if __name__ == '__main__':
     unittest.main()

@@ -1362,6 +1362,39 @@ def _tee_points(segs):
     return out
 
 
+def _vias_inside(segs, vias):
+    """(layer, via) for each via that stands inside a segment, not at its end.  It holds the other layer's copper, so
+    the segment must not be moved off it (a carrier card, 1 January 2027: one net cut by 0.42 mm)."""
+    out = set()
+    for k, a, b in segs:
+        for p in vias:
+            p = tuple(p)
+            d1, d2 = (None, None) if p in (tuple(a), tuple(b)) else (_dir(a, p), _dir(p, b))
+            if d1 is not None and d1 == d2:
+                out.add((k, p))
+    return out
+
+
+def _pieces(router, net, segs, vias):
+    """How many separate pieces the net's pads, tracks and vias form, joints taken on grid points."""
+    up = {}
+
+    def top(x):
+        while up.setdefault(x, x) != x:
+            up[x] = up[up[x]]
+            x = up[x]
+        return x
+    groups = [[(k, i, j) for k in range(8) for i, j in [v]] for v in vias]
+    groups += [[tuple(c) for c in router.pad_cells(n)] for n, (_, m, _) in enumerate(router.pads) if m == net]
+    for k, a, b in segs:
+        n = max(abs(b[0] - a[0]), abs(b[1] - a[1]), 1)
+        groups.append([(k, a[0] + (b[0] - a[0]) * m // n, a[1] + (b[1] - a[1]) * m // n) for m in range(n + 1)])
+    for g in groups:
+        for c in g[1:]:
+            up[top(c)] = top(g[0])
+    return len({top(g[0]) for g in groups if g})
+
+
 def _window_cells(P, i, j):
     """Grid points strictly inside the polyline P[i..j]."""
     cells = set()
@@ -1430,7 +1463,8 @@ def straighten(router, nets=None):
         if not rec:
             continue
         new = []
-        tees = _tee_points(rec["segs"])
+        tees = _tee_points(rec["segs"]) | _vias_inside(rec["segs"], rec["vias"])
+        pieces = _pieces(router, net, rec["segs"], rec["vias"])
         for k, pts, end_cells in net_chains(router, net, rec["segs"], rec["vias"]):
             layer_tees = {p for kk, p in tees if kk == k}
             behind = [[(p[0] - 40 * _STEPS[d][0], p[1] - 40 * _STEPS[d][1])] if d is not None else [] for p in (pts[0], pts[-1])
@@ -1438,6 +1472,8 @@ def straighten(router, nets=None):
             out = straighten_chain(router, net, k, pts, end_cells, layer_tees, *behind) if len(pts) > 2 else pts
             new += [(k, min(a, b), max(a, b)) for a, b in zip(out, out[1:])]
         if sorted(new) != sorted((k, min(a, b), max(a, b)) for k, a, b in rec["segs"]):
+            if _pieces(router, net, new, rec["vias"]) > pieces:      # a joint was lost: the net keeps its old copper
+                continue
             changed[net] = (len(rec["segs"]), len(new))
             vias = list(rec["vias"])
             router.rip([net])
