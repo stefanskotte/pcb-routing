@@ -832,7 +832,8 @@ in about ten runs; what made the difference, in order of effect:
 - **On a dense 6-layer module the same table was wrong for 10 of 29 oriented parts** (FPGA module, 2027-01-02): a 90-ball BGA, two WSONs, a QFN-60, SOT-23-6 and SOT-25-5 parts and a polarised inductor.
   Two codes of one regulator family (3.3 V and 2.5 V) lie a quarter turn apart in JLC's library, so one code says nothing about the next. What worked: draw the board's own pin 1 over the preview picture
   (calibrate on the board outline), compare it with JLC's pink dot per part, and compute the turn. JLC's angle counts counter-clockwise seen from the part's own side on BOTH sides (checked on parts used
-  on both). A part without a 3D model (the FPGA here) shows only bare pads: name its ball A1 corner in the order remark and have JLC confirm it. LED marks are too small in a full-board picture: zoom in.
+  on both). A part without a 3D model (the FPGA here) shows only bare pads: name its ball A1 corner in the order remark and have JLC confirm it. LED marks are too small in a full-board picture: zoom in; they are a minus (cathode)
+  and a plus (anode), not a diode symbol, and KiCad's pad 1 is the cathode. The 0402 LEDs here were right without a correction.
 - **A part with an LCSC code is not always JLC's to fit.** Decide by who fits it (a hand-fitted list), not by whether a code exists. KiCad's
   raw position file also lists hand-fitted parts and fiducials: cut it to the assembled parts, or somebody uploads it.
 - **A named stackup can rule out Economic assembly.** JLC's assembly page (2026-12-23): Economic takes 2, 4 or 6 layers, one side, standard
